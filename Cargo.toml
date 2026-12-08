@@ -8,11 +8,21 @@ license = "MIT"
 [dependencies]
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
 getrandom = "0.4.4"
+http = "1"
+libcfd = { version = "0.3.1", default-features = false, features = ["named-tunnel", "h2-edge"] }
 md5 = "0.8.1"
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1_smol = "1.0.1"
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "io-util", "sync", "macros", "signal", "fs"] }
+tokio-util = { version = "0.7", default-features = false, features = ["compat"] }
+
+[features]
+# Development only: CAMRELAY_QUICK_TUNNEL=1 opens a temporary trycloudflare.com tunnel (no account),
+# used to test the built-in tunnel end to end. Not part of release builds.
+quick-tunnel-test = ["libcfd/quick-tunnel"]
 
 [profile.release]
 opt-level = "z"

@@ -9,6 +9,7 @@ mod live;
 mod record;
 mod rtsp;
 mod store;
+mod tunnel;
 mod util;
 mod video;
 mod web;
@@ -23,6 +24,7 @@ const HELP: &str = "camrelay - relay Dahua NVR cameras to phone browsers
 USAGE:
   camrelay [serve] [OPTIONS]
   camrelay record <URL> [--secs N] [--out FILE] [--user U] [--pass P]
+  camrelay bench        measure encryption speed (how much a Cloudflare Tunnel can carry here)
   camrelay --version
 
 SERVE OPTIONS:
@@ -54,6 +56,10 @@ fn main() {
             Ok(())
         }
         Some("record") => cmd_record(&args[1..]),
+        Some("bench") => {
+            bench();
+            Ok(())
+        }
         Some("serve") => cmd_serve(&args[1..]),
         _ => cmd_serve(&args),
     };
@@ -156,6 +162,7 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
     let store = store::Store::open(&config)?;
     let app = app::App::new(store, app::Opts { trusted_proxies: trusted, max_streams_override: max_streams });
 
+    tunnel::install_crypto();
     runtime()?.block_on(async move {
         let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| format!("listen {addr}: {e}"))?;
         log!("camrelay {VERSION} ({}) listening on http://{addr}, config {}", arch(), config.display());
@@ -163,6 +170,7 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
             log!("no accounts yet: open the page from the local network to create the first admin");
         }
         tokio::spawn(app::monitor(app.clone()));
+        tokio::spawn(tunnel::run(app.clone()));
         tokio::select! {
             _ = http::serve(listener, app) => {}
             _ = shutdown_signal() => log!("shutting down"),
@@ -184,4 +192,29 @@ async fn shutdown_signal() {
     }
     #[cfg(not(unix))]
     std::future::pending::<()>().await;
+}
+
+/// Encryption throughput of this CPU. Everything sent through a Cloudflare Tunnel is encrypted once
+/// per viewer, so this is the ceiling for video leaving this machine that way.
+fn bench() {
+    use ring::aead::{AES_128_GCM, Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
+    let mut buf = vec![0u8; 16 * 1024];
+    println!("camrelay {VERSION} ({}): encryption speed, 16 KB records", arch());
+    for (name, alg) in [("ChaCha20-Poly1305", &CHACHA20_POLY1305), ("AES-128-GCM", &AES_128_GCM)] {
+        let key = LessSafeKey::new(UnboundKey::new(alg, &vec![7u8; alg.key_len()]).expect("key"));
+        let start = std::time::Instant::now();
+        let mut bytes = 0u64;
+        let mut n: u64 = 0;
+        while start.elapsed() < std::time::Duration::from_secs(2) {
+            let mut nonce = [0u8; 12];
+            nonce[4..].copy_from_slice(&n.to_be_bytes());
+            n += 1;
+            let _tag = key
+                .seal_in_place_separate_tag(Nonce::assume_unique_for_key(nonce), Aad::empty(), &mut buf)
+                .expect("seal");
+            bytes += buf.len() as u64;
+        }
+        let mbps = bytes as f64 * 8.0 / start.elapsed().as_secs_f64() / 1e6;
+        println!("  {name:<18} {mbps:8.1} Mbit/s  (~{:.0} sub streams at 0.5 Mbit/s)", mbps / 0.5);
+    }
 }

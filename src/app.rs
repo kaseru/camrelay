@@ -34,6 +34,19 @@ pub struct App {
     nvr_states: Mutex<HashMap<u32, NvrState>>,
     /// Codecs found at runtime (e.g. an H.265 channel), not written to flash.
     cam_codecs: Mutex<HashMap<u32, String>>,
+    pub tunnel: Mutex<TunnelState>,
+    /// Wakes the tunnel task when the token changes.
+    pub tunnel_changed: tokio::sync::Notify,
+}
+
+#[derive(Serialize, Clone, Default)]
+pub struct TunnelState {
+    /// "off", "connecting", "connected", "error"
+    pub status: &'static str,
+    /// Error code for the page ("bad_token", ...) or a message from the edge.
+    pub error: String,
+    /// Public hostnames routed to this tunnel (from the Cloudflare dashboard).
+    pub hostnames: Vec<String>,
 }
 
 pub fn default_max_streams() -> u32 {
@@ -50,6 +63,8 @@ impl App {
             started: Instant::now(),
             nvr_states: Mutex::new(HashMap::new()),
             cam_codecs: Mutex::new(HashMap::new()),
+            tunnel: Mutex::new(TunnelState { status: "off", ..Default::default() }),
+            tunnel_changed: tokio::sync::Notify::new(),
         })
     }
 
@@ -86,6 +101,14 @@ impl App {
 
     pub fn set_camera_codec(&self, cam: u32, codec: &str) {
         self.cam_codecs.lock().unwrap_or_else(|e| e.into_inner()).insert(cam, codec.to_string());
+    }
+
+    pub fn tunnel_state(&self) -> TunnelState {
+        self.tunnel.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn update_tunnel(&self, f: impl FnOnce(&mut TunnelState)) {
+        f(&mut self.tunnel.lock().unwrap_or_else(|e| e.into_inner()));
     }
 
     pub fn camera_codec(&self, cam: u32) -> Option<String> {

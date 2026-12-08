@@ -4,7 +4,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 
@@ -23,7 +23,10 @@ pub struct Request {
     pub path: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// For tunnel requests: the visitor's address as reported by Cloudflare (0.0.0.0 if missing).
     pub peer: SocketAddr,
+    /// Arrived through the built-in Cloudflare Tunnel: always HTTPS, never "local".
+    pub tunnel: bool,
 }
 
 impl Request {
@@ -50,7 +53,7 @@ impl Request {
     /// Client address: the peer, or the forwarded address if the peer is a trusted proxy.
     pub fn client_ip(&self, trusted: &[IpAddr]) -> IpAddr {
         let peer = canonical(self.peer.ip());
-        if !trusted.contains(&peer) {
+        if self.tunnel || !trusted.contains(&peer) {
             return peer;
         }
         let fwd = self
@@ -63,8 +66,9 @@ impl Request {
 
     /// True when the browser reached us over HTTPS (via a trusted proxy).
     pub fn is_https(&self, trusted: &[IpAddr]) -> bool {
-        trusted.contains(&canonical(self.peer.ip()))
-            && self.header("x-forwarded-proto").is_some_and(|p| p.eq_ignore_ascii_case("https"))
+        self.tunnel
+            || trusted.contains(&canonical(self.peer.ip()))
+                && self.header("x-forwarded-proto").is_some_and(|p| p.eq_ignore_ascii_case("https"))
     }
 }
 
@@ -196,7 +200,7 @@ async fn conn(mut sock: TcpStream, peer: SocketAddr, app: Arc<App>) {
         }
         let body: Vec<u8> = buf.drain(..len).collect();
         let path = target.split('?').next().unwrap_or("/").to_string();
-        let req = Request { method, path, headers, body, peer };
+        let req = Request { method, path, headers, body, peer, tunnel: false };
         let keep_alive = match req.header("connection") {
             Some(c) if c.eq_ignore_ascii_case("close") => false,
             Some(c) if c.eq_ignore_ascii_case("keep-alive") => true,
@@ -218,10 +222,7 @@ async fn conn(mut sock: TcpStream, peer: SocketAddr, app: Arc<App>) {
                 if wr.write_all(handshake(&key).as_bytes()).await.is_err() {
                     return;
                 }
-                let mut frame = Vec::new();
-                ws_frame(&mut frame, 1, format!("{{\"t\":\"status\",\"s\":\"{status}\"}}").as_bytes());
-                ws_frame_append(&mut frame, 8, &1000u16.to_be_bytes());
-                let _ = timeout(WRITE_TIMEOUT, wr.write_all(&frame)).await;
+                ws_status_only(&mut wr, status).await;
                 return;
             }
             Reply::Stream(hub, viewer) => {
@@ -288,11 +289,28 @@ fn ws_frame_append(out: &mut Vec<u8>, opcode: u8, payload: &[u8]) {
 }
 
 async fn websocket(sock: TcpStream, key: &str, viewer: &Arc<Viewer>) {
-    let (mut rd, mut wr) = sock.into_split();
+    let (rd, mut wr) = sock.into_split();
     if wr.write_all(handshake(key).as_bytes()).await.is_err() {
         return;
     }
+    ws_session(rd, wr, viewer).await;
+}
 
+/// After the handshake: send one status message and close (used for refusals like "busy").
+pub async fn ws_status_only<W: AsyncWrite + Unpin>(wr: &mut W, status: &str) {
+    let mut frame = Vec::new();
+    ws_frame(&mut frame, 1, format!("{{\"t\":\"status\",\"s\":\"{status}\"}}").as_bytes());
+    ws_frame_append(&mut frame, 8, &1000u16.to_be_bytes());
+    let _ = timeout(WRITE_TIMEOUT, wr.write_all(&frame)).await;
+}
+
+/// After the handshake: stream a camera to the viewer until either side closes.
+/// Works on any byte stream (a TCP socket, or a Cloudflare Tunnel stream).
+pub async fn ws_session<R, W>(mut rd: R, mut wr: W, viewer: &Arc<Viewer>)
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin,
+{
     // Reader: we only care about the client closing (or disappearing).
     let v2 = viewer.clone();
     let reader = tokio::spawn(async move {
@@ -380,6 +398,7 @@ mod tests {
             headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             body: vec![],
             peer: peer.parse().unwrap(),
+            tunnel: false,
         }
     }
 

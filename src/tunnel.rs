@@ -1,0 +1,248 @@
+//! Built-in Cloudflare Tunnel (libcfd): the server dials out to Cloudflare itself, so no port has to
+//! be opened and no separate `cloudflared` (30–50 MB of RAM) has to run. Requests are handed straight
+//! to the normal router in this process; camera WebSockets are bridged through an in-memory pipe.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use libcfd::{
+    Body, EdgeConnector, EdgeOptions, HttpOrigin, HttpResponder, NamedTunnel, Origin, Response, Stream, StreamOrigin,
+    Transport, Tunnel, WebSocketConnection, WebSocketResponder, websocket_accept,
+};
+use tokio_util::compat::TokioAsyncReadCompatExt;
+
+use crate::app::App;
+use crate::http::{self, Reply};
+use crate::log;
+
+const MAX_BODY: u64 = 64 * 1024;
+
+/// Prefer ChaCha20-Poly1305 on CPUs without AES instructions (MIPS, 32-bit ARM): it is several
+/// times faster there. x86_64 and aarch64 keep AES-GCM first.
+pub fn install_crypto() {
+    // Deprecated only because ring lacks post-quantum key exchange; libcfd is built on ring anyway,
+    // and aws-lc (which has it) does not build for MIPS.
+    #[allow(deprecated)]
+    let mut provider = rustls::crypto::ring::default_provider();
+    if !cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
+        use rustls::CipherSuite::*;
+        provider.cipher_suites.sort_by_key(|s| {
+            !matches!(
+                s.suite(),
+                TLS13_CHACHA20_POLY1305_SHA256
+                    | TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
+                    | TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
+            )
+        });
+    }
+    let _ = provider.install_default();
+}
+
+/// Check a token without connecting.
+pub fn token_valid(token: &str) -> bool {
+    NamedTunnel::from_token(token.trim()).is_ok()
+}
+
+/// Keeps the tunnel up while a token is configured; restarts when the token changes.
+pub async fn run(app: Arc<App>) {
+    #[cfg(feature = "quick-tunnel-test")]
+    if std::env::var_os("CAMRELAY_QUICK_TUNNEL").is_some() {
+        return run_quick(app).await;
+    }
+    loop {
+        let token = app.store.get().settings.tunnel_token.clone().filter(|t| !t.trim().is_empty());
+        let Some(token) = token else {
+            app.update_tunnel(|t| *t = crate::app::TunnelState { status: "off", ..Default::default() });
+            app.tunnel_changed.notified().await;
+            continue;
+        };
+        let named = match NamedTunnel::from_token(token.trim()) {
+            Ok(n) => n,
+            Err(e) => {
+                log!("tunnel: invalid token: {e}");
+                set_error(&app, "bad_token");
+                app.tunnel_changed.notified().await;
+                continue;
+            }
+        };
+        app.update_tunnel(|t| {
+            t.status = "connecting";
+            t.error.clear();
+        });
+        log!("tunnel: connecting to Cloudflare");
+        let on_connected = app.clone();
+        let on_config = app.clone();
+        let options = EdgeOptions {
+            transport: Transport::H2,
+            on_connected: Some(Arc::new(move || {
+                let first = on_connected.tunnel_state().status != "connected";
+                on_connected.update_tunnel(|t| {
+                    t.status = "connected";
+                    t.error.clear();
+                });
+                if first {
+                    log!("tunnel: connected");
+                }
+            })),
+            on_remote_configuration: Some(Arc::new(move |c: libcfd::RemoteConfiguration| {
+                log!("tunnel: public hostnames {:?}", c.hostnames);
+                on_config.update_tunnel(|t| t.hostnames = c.hostnames);
+            })),
+            ..Default::default()
+        };
+        let origin = Origin::http(CamOrigin { app: app.clone() }).with_websocket(CamOrigin { app: app.clone() });
+        let stop = app.clone();
+        let shutdown = async move { stop.tunnel_changed.notified().await };
+        match EdgeConnector::new(options).run(Tunnel::named(named), origin, shutdown).await {
+            Ok(()) => log!("tunnel: restarting with new settings"),
+            Err(e) => {
+                // Permanent error (e.g. the tunnel was deleted in the dashboard): retry slowly.
+                log!("tunnel: stopped: {e}");
+                set_error(&app, &e.to_string());
+                tokio::select! {
+                    _ = app.tunnel_changed.notified() => {}
+                    _ = tokio::time::sleep(Duration::from_secs(60)) => {}
+                }
+            }
+        }
+    }
+}
+
+/// Development: temporary trycloudflare.com tunnel, no account needed.
+#[cfg(feature = "quick-tunnel-test")]
+async fn run_quick(app: Arc<App>) {
+    let tunnel = match libcfd::create_quick_tunnel(&libcfd::QuickTunnelOptions::default()).await {
+        Ok(t) => t,
+        Err(e) => return log!("quick tunnel: {e}"),
+    };
+    log!("quick tunnel: https://{}", tunnel.hostname);
+    app.update_tunnel(|t| {
+        t.status = "connected";
+        t.hostnames = vec![tunnel.hostname.clone()];
+    });
+    let options = EdgeOptions { transport: Transport::H2, ..Default::default() };
+    let origin = Origin::http(CamOrigin { app: app.clone() }).with_websocket(CamOrigin { app: app.clone() });
+    if let Err(e) = EdgeConnector::new(options).run(Tunnel::quick(tunnel), origin, std::future::pending()).await {
+        log!("quick tunnel stopped: {e}");
+    }
+}
+
+fn set_error(app: &App, error: &str) {
+    app.update_tunnel(|t| {
+        t.status = "error";
+        t.error = error.chars().take(200).collect();
+        t.hostnames.clear();
+    });
+}
+
+#[derive(Clone)]
+struct CamOrigin {
+    app: Arc<App>,
+}
+
+/// Translate a tunnel request into the server's own request type.
+fn to_request(r: &libcfd::Request, body: Vec<u8>) -> http::Request {
+    let headers: Vec<(String, String)> = r
+        .headers
+        .iter()
+        .map(|(k, v)| (k.as_str().to_ascii_lowercase(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
+        .collect();
+    // Cloudflare reports the visitor; without it, treat the request as coming from "somewhere on
+    // the Internet" (never local, so the first-admin setup page stays closed).
+    let ip = headers
+        .iter()
+        .find(|(k, _)| k == "cf-connecting-ip")
+        .and_then(|(_, v)| v.trim().parse::<IpAddr>().ok())
+        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+    http::Request {
+        method: r.method.as_str().to_string(),
+        path: r.uri.path().to_string(),
+        headers,
+        body,
+        peer: SocketAddr::new(ip, 0),
+        tunnel: true,
+    }
+}
+
+fn to_response(r: http::Response) -> Response {
+    let mut headers = libcfd_headers();
+    for (k, v) in &r.headers {
+        if let (Ok(k), Ok(v)) = (::http::HeaderName::try_from(k.as_str()), ::http::HeaderValue::try_from(v.as_str())) {
+            headers.append(k, v);
+        }
+    }
+    let status = ::http::StatusCode::from_u16(r.status).unwrap_or(::http::StatusCode::INTERNAL_SERVER_ERROR);
+    Response::new(status, headers, Body::from_bytes(r.body))
+}
+
+fn libcfd_headers() -> ::http::HeaderMap {
+    let mut h = ::http::HeaderMap::new();
+    h.insert("x-content-type-options", ::http::HeaderValue::from_static("nosniff"));
+    h.insert("referrer-policy", ::http::HeaderValue::from_static("same-origin"));
+    h
+}
+
+impl HttpOrigin for CamOrigin {
+    fn handle(&self, mut request: libcfd::Request, respond: HttpResponder) {
+        let app = self.app.clone();
+        tokio::spawn(async move {
+            if request.body.size_hint().is_some_and(|n| n > MAX_BODY) {
+                return respond.send(to_response(http::Response::error(413, "too_large")));
+            }
+            let body = match tokio::time::timeout(Duration::from_secs(15), request.body.collect()).await {
+                Ok(Ok(b)) if b.len() as u64 <= MAX_BODY => b,
+                Ok(Ok(_)) => return respond.send(to_response(http::Response::error(413, "too_large"))),
+                _ => return respond.fail("request body"),
+            };
+            let req = to_request(&request, body);
+            let resp = match crate::api::route(&app, &req).await {
+                Reply::Http(r) => r,
+                Reply::Stream(hub, viewer) => {
+                    hub.remove_viewer(&viewer);
+                    viewer.close();
+                    http::Response::error(400, "websocket_required")
+                }
+                Reply::StreamStatus(_) => http::Response::error(400, "websocket_required"),
+            };
+            respond.send(to_response(resp));
+        });
+    }
+}
+
+impl StreamOrigin<WebSocketResponder> for CamOrigin {
+    fn connect(&self, request: libcfd::Request, respond: WebSocketResponder) {
+        let app = self.app.clone();
+        tokio::spawn(async move {
+            let key = request.headers.get("sec-websocket-key").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+            let req = to_request(&request, Vec::new());
+            let reply = crate::api::route(&app, &req).await;
+            if let Reply::Http(r) = &reply {
+                return respond.fail(format!("status {}", r.status));
+            }
+            let mut headers = ::http::HeaderMap::new();
+            if let Ok(v) = ::http::HeaderValue::try_from(websocket_accept(&key)) {
+                headers.insert("sec-websocket-accept", v);
+            }
+            // The camera stream runs over an in-memory pipe; libcfd carries the other end to Cloudflare.
+            let (ours, theirs) = tokio::io::duplex(64 * 1024);
+            respond.upgrade(WebSocketConnection {
+                response: Response::new(::http::StatusCode::SWITCHING_PROTOCOLS, headers, Body::empty()),
+                origin: Stream::from_io(theirs.compat()),
+            });
+            match reply {
+                Reply::Stream(hub, viewer) => {
+                    let (rd, wr) = tokio::io::split(ours);
+                    http::ws_session(rd, wr, &viewer).await;
+                    hub.remove_viewer(&viewer);
+                    viewer.close();
+                }
+                Reply::StreamStatus(status) => {
+                    let mut ours = ours;
+                    http::ws_status_only(&mut ours, status).await;
+                }
+                Reply::Http(_) => {}
+            }
+        });
+    }
+}

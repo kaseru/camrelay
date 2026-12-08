@@ -94,6 +94,9 @@ pub struct User {
 pub struct Settings {
     #[serde(default)]
     pub max_streams: Option<u32>,
+    /// Cloudflare Tunnel connector token (secret, never sent back to the browser).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel_token: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

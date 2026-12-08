@@ -400,6 +400,7 @@ async fn admin(app: &Arc<App>, me: &User, req: &Request) -> Reply {
             Err(_) => err(400, "bad_request"),
         },
         ("POST", ["settings"]) => save_settings(app, req),
+        ("POST", ["tunnel"]) => save_tunnel(app, req),
         _ => err(404, "not_found"),
     }
 }
@@ -461,6 +462,7 @@ fn admin_state(app: &App) -> Reply {
             "version": env!("CARGO_PKG_VERSION"),
         },
         "log": app.auth.log_lines(),
+        "tunnel": tunnel_json(app),
     }))
 }
 
@@ -829,6 +831,42 @@ fn save_settings(app: &App, req: &Request) -> Reply {
         cfg.settings.max_streams = b.max_streams;
         Ok(())
     }))
+}
+
+fn tunnel_json(app: &App) -> Value {
+    let st = app.tunnel_state();
+    let configured = app.store.get().settings.tunnel_token.is_some();
+    json!({ "configured": configured, "status": st.status, "error": st.error, "hostnames": st.hostnames })
+}
+
+/// Set or remove the Cloudflare Tunnel token. The token is a secret: it is never sent back.
+fn save_tunnel(app: &App, req: &Request) -> Reply {
+    #[derive(Deserialize)]
+    struct B {
+        token: Option<String>,
+    }
+    let b: B = match body(req) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    // Accept the whole "cloudflared service install <token>" line pasted from the dashboard.
+    let token = b.token.map(|t| t.split_whitespace().last().unwrap_or("").to_string()).filter(|t| !t.is_empty());
+    if let Some(t) = &token
+        && !crate::tunnel::token_valid(t)
+    {
+        return err(400, "bad_token");
+    }
+    let r = app.store.update(|cfg| {
+        cfg.settings.tunnel_token = token.clone();
+        Ok(())
+    });
+    if r.is_ok() {
+        app.tunnel_changed.notify_one();
+    }
+    match r {
+        Ok(()) => ok(json!({ "ok": true, "tunnel": tunnel_json(app) })),
+        Err(e) => save(Err(e)),
+    }
 }
 
 #[cfg(test)]
