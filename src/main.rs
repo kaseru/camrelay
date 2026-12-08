@@ -29,6 +29,7 @@ SERVE OPTIONS:
   --listen ADDR         address to listen on (default 127.0.0.1:8080)
   --config FILE         config file (default /etc/camrelay/config.json)
   --trust-proxy IPS     comma-separated reverse proxy IPs whose X-Forwarded-* headers are trusted
+                        (127.0.0.1 and ::1 are always trusted: a proxy or tunnel on this machine)
   --max-streams N       cameras streaming at once (overrides the admin setting)
 
 RECORD:
@@ -124,7 +125,9 @@ fn cmd_record(args: &[String]) -> Result<(), String> {
 fn cmd_serve(args: &[String]) -> Result<(), String> {
     let mut listen = "127.0.0.1:8080".to_string();
     let mut config = PathBuf::from("/etc/camrelay/config.json");
-    let mut trusted: Vec<IpAddr> = Vec::new();
+    // A proxy or tunnel (cloudflared, Caddy, nginx) on this machine connects from loopback. Only local
+    // programs can use that address, so its X-Forwarded-For / CF-Connecting-IP headers are trusted.
+    let mut trusted: Vec<IpAddr> = vec![IpAddr::from([127, 0, 0, 1]), IpAddr::from(std::net::Ipv6Addr::LOCALHOST)];
     let mut max_streams = None;
     let mut bad = None;
     let pos = parse_flags(args, &["listen", "config", "trust-proxy", "max-streams"], |k, v| match k {

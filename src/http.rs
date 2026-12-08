@@ -368,3 +368,35 @@ async fn websocket(sock: TcpStream, key: &str, viewer: &Arc<Viewer>) {
     let _ = timeout(Duration::from_secs(1), wr.write_all(&frame)).await;
     reader.abort();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req(peer: &str, headers: &[(&str, &str)]) -> Request {
+        Request {
+            method: "GET".into(),
+            path: "/".into(),
+            headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            body: vec![],
+            peer: peer.parse().unwrap(),
+        }
+    }
+
+    #[test]
+    fn forwarded_ip_only_from_trusted_proxy() {
+        let trusted: Vec<IpAddr> = vec!["127.0.0.1".parse().unwrap()];
+        let cf = [("cf-connecting-ip", "203.0.113.9"), ("x-forwarded-proto", "https")];
+        // cloudflared on this machine
+        let r = req("127.0.0.1:5000", &cf);
+        assert_eq!(r.client_ip(&trusted), "203.0.113.9".parse::<IpAddr>().unwrap());
+        assert!(r.is_https(&trusted));
+        // someone on the LAN forging the header
+        let r = req("192.168.1.50:5000", &cf);
+        assert_eq!(r.client_ip(&trusted), "192.168.1.50".parse::<IpAddr>().unwrap());
+        assert!(!r.is_https(&trusted));
+        // X-Forwarded-For: last hop wins
+        let r = req("127.0.0.1:5000", &[("x-forwarded-for", "1.1.1.1, 198.51.100.7")]);
+        assert_eq!(r.client_ip(&trusted), "198.51.100.7".parse::<IpAddr>().unwrap());
+    }
+}
