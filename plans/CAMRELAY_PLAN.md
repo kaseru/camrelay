@@ -14,8 +14,9 @@ Một file chạy duy nhất đặt trong mạng LAN. Nó lấy hình từ đầ
 
 Đo bằng:
 - Mở link qua 4G, đăng nhập, sau **≤ 3 giây** có hình. Độ trễ so với thực tế **≤ 2 giây**.
-- **Trên Xiaomi R3** (MT7620A 580MHz, 128MB RAM), 1 camera luồng phụ, 3 người xem cùng lúc: RAM tiến trình **≤ 12MB**, CPU **≤ 25%**. File chạy **≤ 3MB**, nằm vừa phần flash trống.
-- Có hai loại tài khoản: **admin** (quản trị) và **người xem** (chỉ xem các camera được cấp). Admin thêm, sửa được đầu thu ngay trên web.
+- **Trên Xiaomi R3** (MT7620A 580MHz, 128MB RAM), 1 camera luồng phụ, 3 người xem cùng lúc: RAM tiến trình **≤ 12MB**, CPU **≤ 25%**. File chạy **≤ 3MB**, nằm vừa phần flash trống. Với 2 đầu thu, 4 camera luồng phụ đang phát cùng lúc: RAM **≤ 16MB**.
+- **Thêm được nhiều đầu thu** (ở nhiều nơi hay nhiều mạng, miễn camrelay tới được). Mỗi đầu thu có nhiều kênh. Một đầu thu mất kết nối thì camera của các đầu thu khác vẫn xem bình thường.
+- Có hai loại tài khoản: **admin** (quản trị) và **người xem** (chỉ xem các camera được cấp). Admin thêm, sửa, xoá đầu thu ngay trên web.
 - Giao diện có **tiếng Anh và tiếng Việt**. Mặc định theo ngôn ngữ trình duyệt; không khớp thì dùng tiếng Anh. Người dùng tự đổi được, lựa chọn lưu theo tài khoản.
 
 ## Ràng buộc chung
@@ -23,6 +24,8 @@ Một file chạy duy nhất đặt trong mạng LAN. Nó lấy hình từ đầ
 - **Không giải mã, không mã hoá lại video.** Server chỉ đóng gói lại luồng H.264 từ đầu thu thành fMP4 cho trình duyệt phát. Đây là điều kiện để R3 chạy nổi.
 - **Không làm HTTPS trong app.** Trên MIPS không có FPU, mã hoá TLS rất tốn CPU. HTTPS để reverse proxy hoặc tunnel bên ngoài lo.
 - Một camera chỉ có **một kết nối** tới đầu thu, dùng chung cho mọi người xem. Không còn ai xem thì ngắt sau 30 giây.
+- **Các đầu thu độc lập nhau.** Mỗi đầu thu có trạng thái và vòng kết nối lại riêng: một đầu thu treo, sai mật khẩu hay mất mạng không làm chậm hay chặn đầu thu khác. Mỗi camera có mã cố định, không đổi khi thêm hay xoá đầu thu khác, để quyền xem và đường link đã lưu không bị lệch.
+- **Giới hạn số camera phát cùng lúc** chỉnh được trong cấu hình (mặc định 4 trên MIPS, 16 trên x86/ARM). Vượt giới hạn thì báo "server đang bận" thay vì để hết RAM.
 - Chạy được trên 4 nền, đều build tĩnh với musl: Debian x86_64, OpenWrt MIPS (mipsel, R3), ARM 64-bit, ARM 32-bit.
 - **Chỉ dùng thư viện Rust thuần.** Không dùng thư viện C (ring, aws-lc, openssl, sqlite) để build chéo sang MIPS không vướng.
 - Code phải chạy được trên CPU **32-bit không có atomic 64-bit** (MIPS32): không dùng thẳng kiểu atomic 64-bit. Thư viện nào cần thì dùng bản dự phòng (portable-atomic).
@@ -55,7 +58,7 @@ Một file chạy duy nhất đặt trong mạng LAN. Nó lấy hình từ đầ
 | Mục | Số liệu | Hệ quả |
 |---|---|---|
 | CPU | MT7620A, MIPS 24KEc 580MHz, 1 nhân, **không FPU** | Target `mipsel-unknown-linux-musl` (soft-float). Tránh tính toán số thực trên đường xử lý video |
-| RAM | 128MB, thường còn khoảng 45MB trống khi chạy thêm VPN | Ngân sách ≤ 12MB. Mỗi camera chỉ giữ 1 GOP gần nhất (luồng phụ khoảng 100–300KB). Bộ đệm gửi cho mỗi người xem tối đa 512KB, vượt thì bỏ khung |
+| RAM | 128MB, thường còn khoảng 45MB trống khi chạy thêm VPN | Ngân sách ≤ 12MB với 1 camera, ≤ 16MB với 4 camera. Mỗi camera đang phát chỉ giữ 1 GOP gần nhất (luồng phụ khoảng 100–300KB), camera không ai xem thì không tốn RAM. Bộ đệm gửi cho mỗi người xem tối đa 512KB, vượt thì bỏ khung. Mặc định tối đa 4 camera phát cùng lúc |
 | Flash | Bản NAND còn nhiều chỗ trống, các bản flash 16MB thì chật | File chạy ≤ 3MB là thoải mái. Hạn chế ghi |
 | Rust | mipsel là **nền hạng 3** từ Rust 1.72: rustup không có sẵn thư viện chuẩn | Phải dùng **nightly ghim cứng ngày** + `-Z build-std=std,panic_abort`. Linker lấy từ toolchain musl-cross mipsel (soft-float), build trên Linux (GitHub Actions) |
 | Atomic | MIPS32 không có atomic 64-bit | Thư viện nào cần atomic 64-bit phải có bản dự phòng (tokio có sẵn). Kiểm tra ngay từ giai đoạn 1 |
@@ -122,22 +125,28 @@ Một file chạy duy nhất đặt trong mạng LAN. Nó lấy hình từ đầ
 ### 5. Trang quản trị
 
 **Việc làm**
-- **Đầu thu:** thêm, sửa, xoá. Các trường gồm tên, địa chỉ, cổng, tài khoản, mật khẩu, cách kết nối (RTSP trực tiếp hay qua HTTP). Nút **"Thử kết nối"** báo đăng nhập được hay không, và liệt kê các kênh trả về hình kèm codec và độ phân giải (dùng lệnh DESCRIBE từng kênh, không đổi gì trên đầu thu).
-- **Camera:** chọn kênh nào hiện trên web, đặt tên hiển thị, chọn luồng phụ hay luồng chính. Kênh H.265 thì cảnh báo "có thể không xem được trên một số máy".
-- **Người dùng:** thêm, sửa, xoá, đổi mật khẩu, đổi vai trò, cấp camera, đăng xuất mọi phiên.
-- **Trạng thái:** camera nào đang kết nối, bao nhiêu người xem, RAM đang dùng, log đăng nhập.
+- **Danh sách đầu thu:** thêm bao nhiêu đầu thu cũng được. Mỗi đầu thu có tên, địa chỉ, cổng, tài khoản, mật khẩu, cách kết nối (RTSP trực tiếp hay qua HTTP), và công tắc bật/tắt tạm thời. Mỗi dòng hiện trạng thái: trực tuyến, sai tài khoản, không tới được, đang tắt.
+- Nút **"Thử kết nối"** cho từng đầu thu: báo đăng nhập được hay không, và liệt kê các kênh trả về hình kèm codec và độ phân giải (dùng lệnh DESCRIBE từng kênh, không đổi gì trên đầu thu).
+- Xoá một đầu thu thì xoá luôn camera của nó và các quyền xem liên quan, có hỏi xác nhận.
+- **Camera:** chọn kênh nào của từng đầu thu hiện trên web, đặt tên hiển thị, chọn luồng phụ hay luồng chính, sắp xếp thứ tự. Kênh H.265 thì cảnh báo "có thể không xem được trên một số máy".
+- **Người dùng:** thêm, sửa, xoá, đổi mật khẩu, đổi vai trò, đăng xuất mọi phiên. Cấp quyền xem theo **từng camera** hoặc **cả một đầu thu** (cấp cả đầu thu thì kênh mới thêm sau cũng tự được xem).
+- **Trạng thái:** từng đầu thu và camera đang kết nối hay không, bao nhiêu người xem, số camera đang phát trên giới hạn, RAM đang dùng, log đăng nhập.
 - Mật khẩu đầu thu không bao giờ gửi ngược về trình duyệt. Ô mật khẩu để trống nghĩa là giữ mật khẩu cũ.
 - Thay đổi áp dụng ngay, không phải khởi động lại.
 
 **Cách kiểm tra**
 - Thêm đầu thu thử nghiệm bằng cách RTSP qua HTTP: "Thử kết nối" liệt kê được kênh 1 là H.264 320x240.
+- Thêm đầu thu thứ hai (một đầu thu thật khác, hoặc một địa chỉ không tồn tại): đầu thu này báo "không tới được", camera của đầu thu thứ nhất vẫn xem bình thường, không bị khựng.
+- Người xem được cấp cả đầu thu 1: thấy mọi kênh của đầu thu 1, không thấy camera nào của đầu thu 2.
+- Mở 5 camera khi giới hạn là 4: camera thứ 5 báo "server đang bận", 4 camera kia vẫn chạy.
 - Nhập sai mật khẩu đầu thu: báo "sai tài khoản", chỉ thử đúng một lần (không làm đầu thu khoá user).
 - Xoá một người dùng: phiên đang mở của người đó bị đá ra ngay.
 
 ### 6. Giao diện xem trên điện thoại
 
 **Việc làm**
-- Trang chính dạng lưới camera. Bấm vào một camera thì xem toàn màn hình, xoay ngang được.
+- Trang chính dạng lưới camera, **nhóm theo đầu thu** (mỗi nhóm có tên đầu thu, thu gọn được). Có bộ lọc chọn đầu thu khi có nhiều đầu thu. Bấm vào một camera thì xem toàn màn hình, xoay ngang được.
+- Lưới chỉ phát các camera đang hiện trên màn hình. Cuộn khỏi màn hình thì dừng, để không vượt giới hạn camera phát cùng lúc.
 - Trạng thái "đang kết nối", "mất kết nối – đang thử lại", "máy này không phát được camera này".
 - File manifest và biểu tượng để "Thêm vào màn hình chính".
 - Khoá màn hình hay chuyển app thì ngắt luồng, quay lại thì tự kết nối lại.
@@ -158,7 +167,7 @@ Một file chạy duy nhất đặt trong mạng LAN. Nó lấy hình từ đầ
 
 **Cách kiểm tra**
 - Debian: giết tiến trình thì systemd tự chạy lại.
-- 👤 R3: 3 người xem luồng phụ trong 1 giờ. RAM ≤ 12MB và không tăng dần, CPU ≤ 25%, không rớt hình. Các dịch vụ khác trên router (VPN…) vẫn chạy bình thường.
+- 👤 R3: 3 người xem luồng phụ trong 1 giờ. RAM ≤ 12MB với 1 camera, ≤ 16MB với 4 camera từ 2 đầu thu, và không tăng dần, CPU ≤ 25%, không rớt hình. Các dịch vụ khác trên router (VPN…) vẫn chạy bình thường.
 
 ### 8. 👤 Người làm: đưa ra Internet
 
@@ -179,6 +188,7 @@ Một file chạy duy nhất đặt trong mạng LAN. Nó lấy hình từ đầ
 - Một thư viện phụ thuộc có thể dùng atomic 64-bit hoặc mã C. Kiểm ngay từ giai đoạn 1 nhờ CI mipsel; gặp thì thay thư viện.
 - **iPhone dưới iOS 17.1** không phát được fMP4 qua MSE. Muốn hỗ trợ phải thêm HLS (trễ 2–6 giây), để ngoài phạm vi cho tới khi biết có máy như vậy.
 - **Luồng chính H.265** không phát được trên nhiều trình duyệt. Mặc định dùng luồng phụ H.264.
-- camrelay phải tới được đầu thu bằng địa chỉ LAN. Đặt camrelay cùng mạng với đầu thu, không đặt ở địa điểm khác.
+- camrelay phải tới được từng đầu thu bằng địa chỉ IP. Đầu thu ở nơi khác thì cần VPN giữa hai nơi (site-to-site), và hai nơi **không được trùng dải IP**. Nếu trùng thì mỗi nơi chạy một camrelay riêng. Kết nối giữa các nơi để ngoài phạm vi app.
+- Đầu thu ở xa qua VPN chậm thì luồng chính dễ giật. Mặc định dùng luồng phụ.
 - Chưa chốt cách đưa ra Internet (giai đoạn 8) và tên miền.
 - Đầu thu firmware cũ vẫn còn lỗ hổng. camrelay chỉ giảm rủi ro nhờ giữ đầu thu không ra Internet. Thay đầu thu mới vẫn là hướng lâu dài.
