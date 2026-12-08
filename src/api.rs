@@ -851,10 +851,14 @@ fn save_tunnel(app: &App, req: &Request) -> Reply {
     };
     // Accept the whole "cloudflared service install <token>" line pasted from the dashboard.
     let token = b.token.map(|t| t.split_whitespace().last().unwrap_or("").to_string()).filter(|t| !t.is_empty());
-    if let Some(t) = &token
-        && !crate::tunnel::token_valid(t)
-    {
-        return err(400, "bad_token");
+    if let Some(t) = &token {
+        // The dashboard shows the token masked with '*'; only its copy button gives the real one.
+        if t.contains('*') {
+            return err(400, "token_masked");
+        }
+        if !crate::tunnel::token_valid(t) {
+            return err(400, "bad_token");
+        }
     }
     let r = app.store.update(|cfg| {
         cfg.settings.tunnel_token = token.clone();

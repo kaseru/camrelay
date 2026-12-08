@@ -575,7 +575,8 @@ function renderRemote(body, rerender) {
       : null,
     tn.status === 'connecting' && tn.error
       ? h('div.tunnel-retry', h('span.small.muted', t('tunnel.last_error')),
-        tn.error === 'rejected' ? h('p.tunnel-error', t('tunnel.err.rejected')) : h('p.mono.tunnel-error', tn.error))
+        tn.error === 'rejected' ? h('p.tunnel-error', t('tunnel.err.rejected')) : h('p.mono.tunnel-error', tn.error),
+        /refused|timed out|unreachable|No route/i.test(tn.error) ? h('p.tunnel-hint', t('tunnel.err.blocked')) : null)
       : null);
 
   const input = h('input#tunnel-token', {
@@ -610,9 +611,11 @@ function renderRemote(body, rerender) {
 
   const steps = h('ol.steps',
     [
-      [t('tunnel.step1')],
+      [t('tunnel.step1_before'),
+        h('a.text-link', { href: 'https://dash.cloudflare.com/?to=/:account/tunnels', target: '_blank', rel: 'noopener' }, 'Networking › Tunnels'), // i18n-ok
+        t('tunnel.step1_after')],
       [t('tunnel.step2')],
-      [t('tunnel.step3_before'), h('code', 'localhost:8080'), t('tunnel.step3_after')], // i18n-ok
+      [t('tunnel.step3_before'), h('code', 'http://localhost:8080'), t('tunnel.step3_after')], // i18n-ok
     ].map((r, i) => h('li', h('span.step-num', String(i + 1)), h('span.step-text', r))));
 
   const disconnect = tn.configured

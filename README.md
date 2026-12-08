@@ -67,9 +67,9 @@ camrelay --version
 camrelay has a Cloudflare Tunnel client built in (via [libcfd](https://github.com/PeronGH/libcfd)), so nothing else has to run, even on a 128 MB router:
 
 1. The domain must use Cloudflare's name servers.
-2. Cloudflare dashboard › Zero Trust › Networks › Tunnels › *Create a tunnel* › *Cloudflared*. Copy the install command it shows (it contains the token). You do **not** need to install `cloudflared`.
-3. camrelay › Settings › *Remote access*: paste the token (or the whole command line) and press *Connect*.
-4. In the tunnel, add a *Public hostname*, e.g. `cam.example.com`, type `HTTP`, URL `localhost:8080` (camrelay answers it in-process; the URL is not dialed).
+2. Cloudflare dashboard ([dash.cloudflare.com](https://dash.cloudflare.com/?to=/:account/tunnels)) › **Networking › Tunnels** › *Create Tunnel*, enter a name, *Create Tunnel*. Under *Install and Run*, copy the command (it contains the token). You do **not** need to run it or install `cloudflared`.
+3. camrelay › Settings › *Remote access*: paste the token (or the whole command line) and press *Connect*. When the dashboard shows the tunnel as connected, select *Continue* there.
+4. In the tunnel's **Routes** tab: *Add route* › *Published application*: a subdomain, your domain, and Service URL `http://localhost:8080` (camrelay answers it in-process; the URL is not dialed).
 5. Open `https://cam.example.com`.
 
 Everything leaving through the tunnel is encrypted once per viewer. Run `camrelay bench` on the device to see how much it can carry (it prints Mbit/s and an estimate of sub streams). On CPUs without AES instructions (MIPS, 32-bit ARM) camrelay prefers ChaCha20-Poly1305 automatically.
@@ -140,9 +140,9 @@ Script tự chọn bản đúng loại máy, kiểm mã SHA-256, cài thành d�
 camrelay có sẵn Cloudflare Tunnel bên trong, không cần cài `cloudflared`, chạy được cả trên router 128MB:
 
 1. Tên miền phải đang dùng name server của Cloudflare.
-2. Trang Cloudflare › Zero Trust › Networks › Tunnels › *Create a tunnel* › *Cloudflared*. Chép lệnh cài mà trang đưa ra (trong đó có token). **Không cần** cài cloudflared.
-3. camrelay › Quản trị › *Truy cập từ xa*: dán token (hoặc nguyên dòng lệnh), bấm *Kết nối*.
-4. Trong tunnel, thêm *Public hostname*: ví dụ `cam.tenmien.com`, kiểu `HTTP`, URL `localhost:8080`.
+2. Trang Cloudflare ([dash.cloudflare.com](https://dash.cloudflare.com/?to=/:account/tunnels)) › **Networking › Tunnels** › *Create Tunnel*, đặt tên, bấm *Create Tunnel*. Ở mục *Install and Run*, chép lệnh (trong đó có token). **Không cần** chạy lệnh hay cài cloudflared.
+3. camrelay › Quản trị › *Truy cập từ xa*: dán token (hoặc nguyên dòng lệnh), bấm *Kết nối*. Khi trang Cloudflare báo tunnel đã kết nối, bấm *Continue* bên đó.
+4. Trong tab **Routes** của tunnel: *Add route* › *Published application*: nhập subdomain, chọn tên miền, *Service URL* điền `http://localhost:8080`.
 5. Mở `https://cam.tenmien.com`.
 
 Mọi dữ liệu ra tunnel được mã hoá, mỗi người xem một lần. Chạy `camrelay bench` trên máy để biết máy chở được bao nhiêu (in ra Mbit/s và số luồng phụ ước tính).

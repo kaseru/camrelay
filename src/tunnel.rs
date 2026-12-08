@@ -46,16 +46,26 @@ struct WarnSink;
 
 static SINK_APP: std::sync::OnceLock<Arc<App>> = std::sync::OnceLock::new();
 
-struct MessageVisitor(String);
+/// Collects the event message plus the edge address, if any (e.g. "... (edge 198.41.192.7:7844)").
+#[derive(Default)]
+struct MessageVisitor {
+    message: String,
+    address: String,
+}
 
 impl tracing::field::Visit for MessageVisitor {
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        if field.name() == "message" {
-            self.0 = format!("{value:?}");
-        } else if self.0.is_empty() || field.name() == "error" {
-            use std::fmt::Write;
-            let _ = write!(self.0, " {}={value:?}", field.name());
+        match field.name() {
+            "message" => self.message = format!("{value:?}"),
+            "address" | "edge" => self.address = format!("{value:?}"),
+            _ => {}
         }
+    }
+}
+
+impl MessageVisitor {
+    fn text(&self) -> String {
+        if self.address.is_empty() { self.message.clone() } else { format!("{} (edge {})", self.message, self.address) }
     }
 }
 
@@ -69,9 +79,9 @@ impl tracing::Subscriber for WarnSink {
     fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
     fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
     fn event(&self, event: &tracing::Event<'_>) {
-        let mut v = MessageVisitor(String::new());
+        let mut v = MessageVisitor::default();
         event.record(&mut v);
-        let msg: String = v.0.trim().chars().take(300).collect();
+        let msg: String = v.text().trim().chars().take(300).collect();
         // Cloudflare does not know this tunnel: wrong token, or the tunnel was deleted.
         let shown = if msg.contains("Failed to get tunnel") || msg.contains("Unauthorized") {
             "rejected".to_string()
