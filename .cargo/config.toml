@@ -1,0 +1,3 @@
+# mipsel-unknown-linux-musl (tier 3) links dynamically by default; OpenWrt needs one static file.
+[target.mipsel-unknown-linux-musl]
+rustflags = ["-C", "target-feature=+crt-static"]
