@@ -49,6 +49,7 @@ jobs:
       - name: Build (stable)
         if: matrix.target != 'mipsel-unknown-linux-musl'
         run: |
+          rustup install
           rustup target add ${{ matrix.target }}
           cross build --release --target ${{ matrix.target }}
       - name: Build (pinned nightly + build-std, soft-float MIPS32)

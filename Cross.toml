@@ -1,4 +1,4 @@
 # mipsel (OpenWrt routers such as the Xiaomi R3) is a tier-3 target: no prebuilt std,
 # so std is rebuilt from source with the pinned nightly (see .github/workflows/build.yml).
 [target.mipsel-unknown-linux-musl]
-build-std = ["std", "panic_abort"]
+build-std = true
