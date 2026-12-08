@@ -1,6 +1,6 @@
 //! Fragmented MP4 writer: one init segment, then one moof+mdat per frame.
 
-use crate::h264::Params;
+use crate::video::{Kind, Params};
 
 pub const TIMESCALE: u32 = 90_000;
 
@@ -54,7 +54,7 @@ pub fn init_segment(p: &Params) -> Vec<u8> {
     w.bx(b"ftyp", |w| {
         w.bytes(b"iso5");
         w.u32(512);
-        w.bytes(b"iso5iso6avc1mp41");
+        w.bytes(b"iso5iso6mp41");
     });
     w.bx(b"moov", |w| {
         w.full(b"mvhd", 0, 0, |w| {
@@ -111,7 +111,11 @@ pub fn init_segment(p: &Params) -> Vec<u8> {
                     w.bx(b"stbl", |w| {
                         w.full(b"stsd", 0, 0, |w| {
                             w.u32(1);
-                            w.bx(b"avc1", |w| {
+                            let (entry, config) = match p.kind {
+                                Kind::H264 => (b"avc1", b"avcC"),
+                                Kind::H265 => (b"hvc1", b"hvcC"),
+                            };
+                            w.bx(entry, |w| {
                                 w.zeros(6);
                                 w.u16(1); // data reference index
                                 w.zeros(16);
@@ -124,18 +128,25 @@ pub fn init_segment(p: &Params) -> Vec<u8> {
                                 w.zeros(32); // compressor name
                                 w.u16(0x0018);
                                 w.u16(0xffff);
-                                w.bx(b"avcC", |w| {
-                                    w.u8(1);
-                                    w.u8(*p.sps.get(1).unwrap_or(&0x42));
-                                    w.u8(*p.sps.get(2).unwrap_or(&0));
-                                    w.u8(*p.sps.get(3).unwrap_or(&0x1e));
-                                    w.u8(0xff); // 4-byte NAL lengths
-                                    w.u8(0xe1); // 1 SPS
-                                    w.u16(p.sps.len() as u16);
-                                    w.bytes(&p.sps);
-                                    w.u8(1); // 1 PPS
-                                    w.u16(p.pps.len() as u16);
-                                    w.bytes(&p.pps);
+                                w.bx(config, |w| match p.kind {
+                                    Kind::H264 => {
+                                        w.u8(1);
+                                        w.u8(*p.sps.get(1).unwrap_or(&0x42));
+                                        w.u8(*p.sps.get(2).unwrap_or(&0));
+                                        w.u8(*p.sps.get(3).unwrap_or(&0x1e));
+                                        w.u8(0xff); // 4-byte NAL lengths
+                                        w.u8(0xe1); // 1 SPS
+                                        w.u16(p.sps.len() as u16);
+                                        w.bytes(&p.sps);
+                                        w.u8(1); // 1 PPS
+                                        w.u16(p.pps.len() as u16);
+                                        w.bytes(&p.pps);
+                                    }
+                                    Kind::H265 => {
+                                        if let Some(info) = crate::h265::parse_sps(&p.sps) {
+                                            w.bytes(&crate::h265::hvcc(&info, &p.vps, &p.sps, &p.pps));
+                                        }
+                                    }
                                 });
                             });
                         });

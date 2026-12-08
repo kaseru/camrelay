@@ -139,9 +139,14 @@ def main():
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=15", "-t", "10",
                     "-pix_fmt", "yuv420p", "-c:v", "libx264", "-profile:v", "baseline", "-g", "30",
                     "-bsf:v", "h264_mp4toannexb", "-f", "h264", clip], check=True)
+    clip265 = os.path.join(tmp, "test.h265")
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=15", "-t", "10",
+                    "-pix_fmt", "yuv420p", "-c:v", "libx265", "-x265-params", "keyint=30:bframes=0:log-level=error",
+                    "-bsf:v", "hevc_mp4toannexb", "-f", "hevc", clip265], check=True)
     fake_log = open(os.path.join(tmp, "fake.log"), "w")
     srv_log = open(os.path.join(tmp, "server.log"), "w")
-    fake = subprocess.Popen([FAKE, clip, "--rtsp", "18554", "--http", "18081", "--user", "viewer", "--pass", "secret1"],
+    fake = subprocess.Popen([FAKE, clip, "--rtsp", "18554", "--http", "18081", "--user", "viewer", "--pass", "secret1",
+                             "--hevc", clip265],
                             stderr=fake_log)
     cfg = os.path.join(tmp, "config.json")
     srv = subprocess.Popen([BIN, "--listen", f"127.0.0.1:{PORT}", "--config", cfg, "--max-streams", "2"], stderr=srv_log)
@@ -185,9 +190,11 @@ def run(cfg, tmp):
     st, j = admin.post("/api/admin/nvrs/test", {"id": nvr1, "host": "127.0.0.1", "port": 18081, "transport": "http",
                                                  "username": "viewer", "password": "", "channels": 4})
     chans = [c["channel"] for c in j.get("channels", [])]
-    check(st == 200 and j["ok"] and chans == [1, 2], f"test lists channels 1,2 ({chans}) in {time.time() - t0:.1f}s")
+    check(st == 200 and j["ok"] and chans == [1, 2, 3], f"test lists channels 1,2,3 ({chans}) in {time.time() - t0:.1f}s")
     sub = j["channels"][0]["sub"]
     check(sub == {"codec": "h264", "width": 320, "height": 240}, f"channel 1 is H.264 320x240 ({sub})")
+    ch3 = j["channels"][2]["main"] if len(j["channels"]) > 2 else None
+    check(ch3 == {"codec": "h265", "width": 640, "height": 360}, f"channel 3 is H.265 640x360 ({ch3})")
     st, j = admin.post("/api/admin/nvrs", {"name": "Ghost", "host": "127.0.0.1", "port": 18999, "transport": "rtsp",
                                             "username": "a", "password": "b", "channels": 2})
     nvr2 = j["id"]
@@ -205,10 +212,11 @@ def run(cfg, tmp):
     check(j.get("error") == "auth" and fails == 1, f"wrong NVR password: reported, tried exactly once ({fails})")
 
     cams = []
-    for nv, ch, name in [(nvr1, 1, "Gate"), (nvr1, 2, "Yard"), (nvr2, 1, "Ghost cam"), (nvr3, 1, "Locked cam")]:
+    for nv, ch, name in [(nvr1, 1, "Gate"), (nvr1, 2, "Yard"), (nvr2, 1, "Ghost cam"), (nvr3, 1, "Locked cam"),
+                         (nvr1, 3, "HEVC cam")]:
         st, j = admin.post("/api/admin/cameras", {"nvr_id": nv, "channel": ch, "subtype": 1, "name": name})
         cams.append(j["id"])
-    gate, yard, ghost, locked = cams
+    gate, yard, ghost, locked, hevc = cams
 
     print("users and permissions")
     st, j = admin.post("/api/admin/users", {"username": "mom", "role": "viewer", "password": "viewpw1", "grant_nvrs": [nvr1]})
@@ -224,7 +232,7 @@ def run(cfg, tmp):
     check(st == 200, "viewer login")
     st, j = mom.get("/api/cameras")
     names = [c["name"] for g in j["groups"] for c in g["cameras"]]
-    check(names == ["Gate", "Yard"], f"viewer sees only NVR 1 cameras ({names})")
+    check(names == ["Gate", "Yard", "HEVC cam"], f"viewer sees only NVR 1 cameras ({names})")
     st, _ = mom.get("/api/admin/state")
     check(st == 403, "viewer cannot open admin (403)")
     ws = WS(f"/ws/cam/{ghost}", mom.cookie)
@@ -300,6 +308,23 @@ def run(cfg, tmp):
     time.sleep(35)
     st, j = admin.get("/api/admin/state")
     check(j["status"]["active"] == 0, f"streams stop 30 s after the last viewer leaves (active={j['status']['active']})")
+
+    print("H.265 passthrough")
+    w = WS(f"/ws/cam/{hevc}", admin.cookie)
+    texts, frames = w.collect(3)
+    w.close()
+    codec = [t["codec"] for t in texts if t.get("t") == "codec"]
+    check(codec == ["hvc1.1.6.L63.90"], f"H.265 codec string {codec}")
+    mp4 = os.path.join(tmp, "ws265.mp4")
+    with open(mp4, "wb") as f:
+        for fr in frames:
+            f.write(fr)
+    pr = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-show_entries",
+                         "stream=codec_name,codec_tag_string,width,height,nb_read_frames", "-of", "json", mp4],
+                        capture_output=True, text=True)
+    info = json.loads(pr.stdout)["streams"][0] if pr.returncode == 0 else {}
+    check(info.get("codec_name") == "hevc" and info.get("codec_tag_string") == "hvc1" and info.get("width") == 640
+          and int(info.get("nb_read_frames", 0)) > 20, f"WebSocket H.265 output decodes: {info}")
 
     print("delete NVR cascades")
     st, _ = admin.post(f"/api/admin/nvrs/{nvr1}/delete")

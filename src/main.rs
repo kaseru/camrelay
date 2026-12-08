@@ -2,7 +2,7 @@ mod api;
 mod app;
 mod auth;
 mod fmp4;
-mod h264;
+mod h265;
 mod http;
 mod hub;
 mod live;
@@ -10,6 +10,7 @@ mod record;
 mod rtsp;
 mod store;
 mod util;
+mod video;
 mod web;
 
 use std::net::{IpAddr, SocketAddr};

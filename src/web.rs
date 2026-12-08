@@ -9,6 +9,7 @@ pub fn asset(path: &str) -> Option<Response> {
         "/" | "/index.html" => ("text/html; charset=utf-8", include_bytes!("../web/index.html")),
         "/app.js" => ("text/javascript; charset=utf-8", include_bytes!("../web/app.js")),
         "/player.js" => ("text/javascript; charset=utf-8", include_bytes!("../web/player.js")),
+        "/install.js" => ("text/javascript; charset=utf-8", include_bytes!("../web/install.js")),
         "/admin.js" => ("text/javascript; charset=utf-8", include_bytes!("../web/admin.js")),
         "/app.css" => ("text/css; charset=utf-8", include_bytes!("../web/app.css")),
         "/i18n/en.json" => ("application/json", include_bytes!("../web/i18n/en.json")),

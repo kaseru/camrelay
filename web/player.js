@@ -14,7 +14,7 @@ export function isOldIphone() {
 }
 
 // Statuses after which reconnecting makes no sense until something changes.
-const TERMINAL = new Set(['auth', 'disabled', 'forbidden', 'notfound', 'gone', 'codec', 'unsupported']);
+const TERMINAL = new Set(['auth', 'disabled', 'forbidden', 'notfound', 'gone', 'codec', 'unsupported', 'unsupported_hevc']);
 
 export class Player {
   constructor(video, camId, onState) {
@@ -157,7 +157,8 @@ export class Player {
   setupMedia(codec) {
     const type = `video/mp4; codecs="${codec}"`;
     if (!MS.isTypeSupported(type)) {
-      this.serverStatus = 'unsupported';
+      // H.265 is passed through untouched: only devices with an HEVC decoder can play it.
+      this.serverStatus = /^(hvc1|hev1)/.test(codec) ? 'unsupported_hevc' : 'unsupported';
       this.closeWs();
       this.onClose();
       return;

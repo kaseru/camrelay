@@ -385,13 +385,27 @@ pub struct Describe {
     pub codec: Codec,
     pub control: String,
     pub play_url: String,
+    /// H.265 only.
+    pub vps: Option<Vec<u8>>,
     pub sps: Option<Vec<u8>>,
     pub pps: Option<Vec<u8>>,
 }
 
 impl Describe {
+    /// The codecs we can pass through to a browser.
+    pub fn kind(&self) -> Option<crate::video::Kind> {
+        match self.codec {
+            Codec::H264 => Some(crate::video::Kind::H264),
+            Codec::H265 => Some(crate::video::Kind::H265),
+            Codec::Other(_) => None,
+        }
+    }
+
     pub fn dimensions(&self) -> (u32, u32) {
-        self.sps.as_deref().and_then(crate::h264::sps_dimensions).unwrap_or((0, 0))
+        match (self.kind(), self.sps.as_deref()) {
+            (Some(k), Some(sps)) => crate::video::dimensions(k, sps),
+            _ => (0, 0),
+        }
     }
 }
 
@@ -414,6 +428,7 @@ pub fn parse_sdp(sdp: &str, base: &str) -> Result<Describe> {
     let mut video_pt = None;
     let mut codec = None;
     let mut control = None;
+    let mut vps = None;
     let mut sps = None;
     let mut pps = None;
     for line in sdp.lines() {
@@ -451,19 +466,28 @@ pub fn parse_sdp(sdp: &str, base: &str) -> Result<Describe> {
                 });
             }
         } else if let Some(f) = attr.strip_prefix("fmtp:") {
-            for p in f.split(';') {
-                if let Some(v) =
-                    p.trim().split_once(' ').map(|x| x.1).unwrap_or(p.trim()).strip_prefix("sprop-parameter-sets=")
-                {
-                    for set in v.split(',') {
-                        if let Some(nal) = b64_decode(set.trim()) {
-                            match nal.first().map(|b| b & 0x1f) {
-                                Some(7) => sps = Some(nal),
-                                Some(8) => pps = Some(nal),
-                                _ => {}
+            // "96 key=value;key=value"
+            let params = f.split_once(' ').map_or(f, |x| x.1);
+            for p in params.split(';') {
+                let Some((key, v)) = p.trim().split_once('=') else { continue };
+                match key.trim() {
+                    // H.264: comma-separated SPS and PPS
+                    "sprop-parameter-sets" => {
+                        for set in v.split(',') {
+                            if let Some(nal) = b64_decode(set.trim()) {
+                                match nal.first().map(|b| b & 0x1f) {
+                                    Some(7) => sps = Some(nal),
+                                    Some(8) => pps = Some(nal),
+                                    _ => {}
+                                }
                             }
                         }
                     }
+                    // H.265: one parameter set each
+                    "sprop-vps" => vps = b64_decode(v.trim()),
+                    "sprop-sps" => sps = b64_decode(v.trim()),
+                    "sprop-pps" => pps = b64_decode(v.trim()),
+                    _ => {}
                 }
             }
         }
@@ -473,7 +497,7 @@ pub fn parse_sdp(sdp: &str, base: &str) -> Result<Describe> {
     }
     let codec = codec.unwrap_or(Codec::Other("unknown".into()));
     let play_url = resolve(base, session_control.as_deref().unwrap_or("*"));
-    Ok(Describe { codec, control: resolve(base, control.as_deref().unwrap_or("*")), play_url, sps, pps })
+    Ok(Describe { codec, control: resolve(base, control.as_deref().unwrap_or("*")), play_url, vps, sps, pps })
 }
 
 // ---------------------------------------------------------------- session
@@ -748,6 +772,16 @@ mod tests {
         assert_eq!(d.play_url, base);
         assert_eq!(d.sps.as_ref().unwrap()[0] & 0x1f, 7);
         assert_eq!(d.pps.as_ref().unwrap()[0] & 0x1f, 8);
+    }
+
+    #[test]
+    fn h265_sdp() {
+        let sdp = "v=0\r\nm=video 0 RTP/AVP 98\r\na=control:trackID=0\r\na=rtpmap:98 H265/90000\r\na=fmtp:98 profile-id=1;sprop-vps=QAEMAf//AWAAAAMAkAAAAwAAAwBdlZgJ;sprop-sps=QgEBAWAAAAMAkAAAAwAAAwBdoAUCAWllmaSTK8BaggIA;sprop-pps=RAHBcrRiQA==\r\n";
+        let d = parse_sdp(sdp, "rtsp://x/").unwrap();
+        assert_eq!(d.codec, Codec::H265);
+        assert_eq!((d.vps.unwrap()[0] >> 1) & 0x3f, 32);
+        assert_eq!((d.sps.unwrap()[0] >> 1) & 0x3f, 33);
+        assert_eq!((d.pps.unwrap()[0] >> 1) & 0x3f, 34);
     }
 
     #[test]

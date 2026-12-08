@@ -74,6 +74,8 @@ Một file chạy duy nhất đặt trong mạng LAN. Nó lấy hình từ đầ
 - Chưa thử với đầu thu Dahua thật.
 
 Quyết định thêm khi triển khai:
+- H.265: chuyển thẳng cho trình duyệt (vẫn không giải mã, không chuyển mã). Chỉ máy có bộ giải mã H.265 xem được; máy khác hiện thông báo chuyển sang luồng phụ. Luồng có B-frame chưa hỗ trợ (camera IP thường không dùng).
+- Điện thoại có nút "Thêm vào màn hình chính" (manifest + hướng dẫn theo từng loại máy).
 - Sai mật khẩu đầu thu: phía server chỉ thử một lần rồi đánh dấu "sai tài khoản", không tự thử lại cho tới khi admin lưu lại đầu thu hoặc "Thử kết nối" thành công (giai đoạn 2 cho thử lại có giãn cách, giai đoạn 5 đòi chỉ thử một lần — áp dụng: lệnh `record` thử lại, server thì không).
 - Chỉ một lần băm Argon2 chạy cùng lúc (8MB mỗi lần) để đăng nhập dồn dập không đẩy RAM vượt ngân sách.
 - Trạng thái "trực tuyến" của đầu thu kiểm bằng kết nối TCP mỗi 30 giây (không đăng nhập), để không tính là lần đăng nhập sai.

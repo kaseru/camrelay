@@ -1,4 +1,5 @@
-//! RTP H.264 depacketizer (RFC 6184: single NAL, STAP-A, FU-A) and SPS parsing.
+//! RTP video depacketizer for H.264 (RFC 6184: single NAL, STAP-A, FU-A) and
+//! H.265 (RFC 7798: single NAL, AP, FU), plus H.264 SPS parsing.
 
 /// One access unit, ready for fMP4: NAL units with 4-byte length prefixes (AVCC).
 pub struct Frame {
@@ -7,26 +8,51 @@ pub struct Frame {
     pub data: Vec<u8>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    H264,
+    H265,
+}
+
+/// Parameter sets of the stream (`vps` is empty for H.264).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Params {
+    pub kind: Kind,
+    pub vps: Vec<u8>,
     pub sps: Vec<u8>,
     pub pps: Vec<u8>,
 }
 
 impl Params {
+    /// Codec string for `MediaSource.isTypeSupported` / `addSourceBuffer`.
     pub fn codec_string(&self) -> String {
-        if self.sps.len() < 4 {
-            return "avc1.42e01e".into();
+        match self.kind {
+            Kind::H264 if self.sps.len() >= 4 => {
+                format!("avc1.{:02x}{:02x}{:02x}", self.sps[1], self.sps[2], self.sps[3])
+            }
+            Kind::H264 => "avc1.42e01e".into(),
+            Kind::H265 => crate::h265::parse_sps(&self.sps)
+                .map(|i| crate::h265::codec_string(&i))
+                .unwrap_or_else(|| "hvc1.1.6.L93.B0".into()),
         }
-        format!("avc1.{:02x}{:02x}{:02x}", self.sps[1], self.sps[2], self.sps[3])
     }
 
     pub fn dimensions(&self) -> (u32, u32) {
-        sps_dimensions(&self.sps).unwrap_or((0, 0))
+        dimensions(self.kind, &self.sps)
     }
 }
 
+pub fn dimensions(kind: Kind, sps: &[u8]) -> (u32, u32) {
+    match kind {
+        Kind::H264 => sps_dimensions(sps),
+        Kind::H265 => crate::h265::parse_sps(sps).map(|i| (i.width, i.height)),
+    }
+    .unwrap_or((0, 0))
+}
+
 pub struct Depacketizer {
+    kind: Kind,
+    vps: Option<Vec<u8>>,
     sps: Option<Vec<u8>>,
     pps: Option<Vec<u8>>,
     /// Bumped whenever SPS/PPS change, so the muxer knows to send a new init segment.
@@ -42,8 +68,10 @@ pub struct Depacketizer {
 }
 
 impl Depacketizer {
-    pub fn new(sps: Option<Vec<u8>>, pps: Option<Vec<u8>>) -> Self {
+    pub fn new(kind: Kind, vps: Option<Vec<u8>>, sps: Option<Vec<u8>>, pps: Option<Vec<u8>>) -> Self {
         Depacketizer {
+            kind,
+            vps,
             sps,
             pps,
             params_gen: 0,
@@ -58,7 +86,11 @@ impl Depacketizer {
     }
 
     pub fn params(&self) -> Option<Params> {
-        Some(Params { sps: self.sps.clone()?, pps: self.pps.clone()? })
+        let vps = match self.kind {
+            Kind::H264 => Vec::new(),
+            Kind::H265 => self.vps.clone()?,
+        };
+        Some(Params { kind: self.kind, vps, sps: self.sps.clone()?, pps: self.pps.clone()? })
     }
 
     pub fn has_ready(&self) -> bool {
@@ -92,8 +124,18 @@ impl Depacketizer {
         if payload.is_empty() {
             return;
         }
-        let nal_type = payload[0] & 0x1f;
-        match nal_type {
+        match self.kind {
+            Kind::H264 => self.payload_h264(payload),
+            Kind::H265 => self.payload_h265(payload),
+        }
+
+        if hdr.marker {
+            self.finish_frame();
+        }
+    }
+
+    fn payload_h264(&mut self, payload: &[u8]) {
+        match payload[0] & 0x1f {
             1..=23 => self.add_nal(payload),
             24 => {
                 // STAP-A: [hdr][size16][nal]...
@@ -128,9 +170,48 @@ impl Depacketizer {
             }
             _ => {} // STAP-B, MTAP, FU-B: not used by Dahua
         }
+    }
 
-        if hdr.marker {
-            self.finish_frame();
+    fn payload_h265(&mut self, payload: &[u8]) {
+        if payload.len() < 2 {
+            return;
+        }
+        match (payload[0] >> 1) & 0x3f {
+            0..=47 => self.add_nal(payload),
+            48 => {
+                // Aggregation packet: [2-byte hdr][size16][nal]...
+                let mut p = &payload[2..];
+                while p.len() >= 2 {
+                    let n = usize::from(u16::from_be_bytes([p[0], p[1]]));
+                    if n == 0 || p.len() < 2 + n {
+                        break;
+                    }
+                    self.add_nal(&p[2..2 + n]);
+                    p = &p[2 + n..];
+                }
+            }
+            49 => {
+                // Fragmentation unit: [2-byte hdr][FU hdr: S E type6][data]
+                if payload.len() < 3 {
+                    return;
+                }
+                let fh = payload[2];
+                if fh & 0x80 != 0 {
+                    let mut buf = Vec::with_capacity(payload.len() * 8);
+                    buf.push((payload[0] & 0x81) | ((fh & 0x3f) << 1));
+                    buf.push(payload[1]);
+                    buf.extend_from_slice(&payload[3..]);
+                    self.fu = Some(buf);
+                } else if let Some(buf) = self.fu.as_mut() {
+                    buf.extend_from_slice(&payload[3..]);
+                }
+                if fh & 0x40 != 0
+                    && let Some(buf) = self.fu.take()
+                {
+                    self.add_nal(&buf);
+                }
+            }
+            _ => {} // PACI: not used by Dahua
         }
     }
 
@@ -138,27 +219,37 @@ impl Depacketizer {
         if nal.is_empty() {
             return;
         }
-        match nal[0] & 0x1f {
-            7 => {
-                if self.sps.as_deref() != Some(nal) {
-                    self.sps = Some(nal.to_vec());
-                    self.params_gen += 1;
-                }
-            }
-            8 => {
-                if self.pps.as_deref() != Some(nal) {
-                    self.pps = Some(nal.to_vec());
-                    self.params_gen += 1;
-                }
-            }
-            9 => {} // access unit delimiter: not needed in MP4
-            t => {
-                if t == 5 {
-                    self.cur_key = true;
-                }
+        // Parameter sets go into the init segment; delimiters are not needed in MP4.
+        let class = match self.kind {
+            Kind::H264 => match nal[0] & 0x1f {
+                7 => Nal::Sps,
+                8 => Nal::Pps,
+                9 => Nal::Skip,
+                t => Nal::Data { key: t == 5 },
+            },
+            Kind::H265 => match (nal[0] >> 1) & 0x3f {
+                32 => Nal::Vps,
+                33 => Nal::Sps,
+                34 => Nal::Pps,
+                35 => Nal::Skip,
+                t => Nal::Data { key: (16..=21).contains(&t) }, // IRAP pictures (IDR, CRA, BLA)
+            },
+        };
+        let slot = match class {
+            Nal::Skip => return,
+            Nal::Data { key } => {
+                self.cur_key |= key;
                 self.cur.extend_from_slice(&(nal.len() as u32).to_be_bytes());
                 self.cur.extend_from_slice(nal);
+                return;
             }
+            Nal::Vps => &mut self.vps,
+            Nal::Sps => &mut self.sps,
+            Nal::Pps => &mut self.pps,
+        };
+        if slot.as_deref() != Some(nal) {
+            *slot = Some(nal.to_vec());
+            self.params_gen += 1;
         }
     }
 
@@ -174,13 +265,22 @@ impl Depacketizer {
         if key {
             self.broken = false;
         }
-        if self.broken || self.sps.is_none() || self.pps.is_none() {
+        let missing = self.sps.is_none() || self.pps.is_none() || (self.kind == Kind::H265 && self.vps.is_none());
+        if self.broken || missing {
             return;
         }
         if let Some(ts) = ts {
             self.ready.push(Frame { rtp_ts: ts, key, data });
         }
     }
+}
+
+enum Nal {
+    Vps,
+    Sps,
+    Pps,
+    Skip,
+    Data { key: bool },
 }
 
 pub struct RtpHeader {
@@ -221,13 +321,13 @@ pub fn parse_rtp(p: &[u8]) -> Option<(RtpHeader, &[u8])> {
 }
 
 /// Bit reader over an RBSP (emulation-prevention bytes removed).
-struct Bits {
+pub(crate) struct Bits {
     d: Vec<u8>,
     pos: usize,
 }
 
 impl Bits {
-    fn new(nal: &[u8]) -> Self {
+    pub(crate) fn new(nal: &[u8]) -> Self {
         let mut d = Vec::with_capacity(nal.len());
         let mut zeros = 0;
         for &b in nal {
@@ -240,20 +340,20 @@ impl Bits {
         }
         Bits { d, pos: 0 }
     }
-    fn bit(&mut self) -> Option<u32> {
+    pub(crate) fn bit(&mut self) -> Option<u32> {
         let byte = *self.d.get(self.pos / 8)?;
         let v = (byte >> (7 - self.pos % 8)) & 1;
         self.pos += 1;
         Some(u32::from(v))
     }
-    fn bits(&mut self, n: u32) -> Option<u32> {
+    pub(crate) fn bits(&mut self, n: u32) -> Option<u32> {
         let mut v = 0;
         for _ in 0..n {
             v = (v << 1) | self.bit()?;
         }
         Some(v)
     }
-    fn ue(&mut self) -> Option<u32> {
+    pub(crate) fn ue(&mut self) -> Option<u32> {
         let mut zeros = 0;
         while self.bit()? == 0 {
             zeros += 1;
@@ -263,7 +363,7 @@ impl Bits {
         }
         Some(((1u64 << zeros) - 1 + u64::from(self.bits(zeros)?)) as u32)
     }
-    fn se(&mut self) -> Option<i32> {
+    pub(crate) fn se(&mut self) -> Option<i32> {
         let k = self.ue()?;
         Some(if k & 1 == 1 { k.div_ceil(2) as i32 } else { -((k / 2) as i32) })
     }
@@ -368,7 +468,7 @@ mod tests {
 
     #[test]
     fn fu_a_and_stap_a() {
-        let mut d = Depacketizer::new(None, None);
+        let mut d = Depacketizer::new(Kind::H264, None, None, None);
         // STAP-A carrying SPS + PPS
         let mut stap = vec![24];
         stap.extend_from_slice(&(SPS_320.len() as u16).to_be_bytes());

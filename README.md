@@ -18,7 +18,8 @@ phone browser ──HTTPS──> reverse proxy / tunnel ──HTTP──> camrel
 ```
 
 - One connection per camera to the NVR, shared by every viewer; dropped 30 s after the last viewer leaves.
-- H.264 is repackaged into fragmented MP4 and sent over WebSocket; the page plays it with Media Source Extensions (`ManagedMediaSource` on iPhone, iOS 17.1+). Nothing is decoded or re-encoded.
+- H.264 and H.265 are repackaged into fragmented MP4 and sent over WebSocket; the page plays them with Media Source Extensions (`ManagedMediaSource` on iPhone, iOS 17.1+). Nothing is decoded or re-encoded, so H.265 only plays on devices that can decode it (iPhone, Mac, most recent Android and Windows); others are told to use the sub stream.
+- On phones the page offers "Add to home screen" (one tap on Android Chrome over HTTPS, step-by-step help on iPhone) so camrelay opens like an app.
 - Works when the NVR only exposes its web port (80): RTSP tunnelled over HTTP.
 - Each NVR is independent: one that is offline or has a wrong password never slows the others. A wrong NVR password is tried **once** and then blocked until an admin changes it, so the NVR never locks the account.
 - Everything (settings, NVRs, cameras, users) lives in one JSON file written atomically with mode 600, only when an admin changes something. Sessions and logs stay in RAM.
@@ -99,7 +100,8 @@ Binary size: 0.8 MB (macOS x86_64 release). CI fails a build over 3 MB.
 ### Cách hoạt động
 
 - Mỗi camera chỉ có **một** kết nối tới đầu thu, dùng chung cho mọi người xem; không còn ai xem thì ngắt sau 30 giây.
-- Luồng H.264 được đóng gói lại thành fMP4 và gửi qua WebSocket; trang web phát bằng Media Source Extensions (iPhone dùng `ManagedMediaSource`, cần iOS 17.1 trở lên). Không giải mã, không mã hoá lại.
+- Luồng H.264 và H.265 được đóng gói lại thành fMP4 và gửi qua WebSocket; trang web phát bằng Media Source Extensions (iPhone dùng `ManagedMediaSource`, cần iOS 17.1 trở lên). Không giải mã, không mã hoá lại, nên H.265 chỉ xem được trên máy có bộ giải mã H.265 (iPhone, Mac, đa số Android/Windows đời mới); máy khác được nhắc chuyển sang luồng phụ.
+- Trên điện thoại có nút "Thêm vào màn hình chính" để mở camrelay như một app (Android Chrome qua HTTPS: một chạm; iPhone: có hướng dẫn từng bước).
 - Đầu thu chỉ mở cổng web (80) vẫn lấy được hình nhờ RTSP qua HTTP.
 - Các đầu thu độc lập nhau. Sai mật khẩu đầu thu thì server chỉ thử **một lần** rồi dừng tới khi admin sửa, để đầu thu không khoá tài khoản.
 - Cấu hình, đầu thu, camera, người dùng nằm trong một file JSON, ghi an toàn (file tạm rồi đổi tên), quyền 600, chỉ ghi khi admin thay đổi. Phiên đăng nhập và log chỉ ở RAM.

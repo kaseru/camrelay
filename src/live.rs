@@ -1,7 +1,7 @@
 //! One live H.264 stream from a device: RTSP session + depacketizer.
 
-use crate::h264::{Depacketizer, Frame, Params};
-use crate::rtsp::{Codec, Describe, Error, Result, Session, Source};
+use crate::rtsp::{Describe, Error, Result, Session, Source};
+use crate::video::{Depacketizer, Frame, Params};
 
 pub enum Out {
     /// New (or first) parameter sets: emit an init segment before the next frame.
@@ -20,11 +20,11 @@ impl Live {
     pub async fn open(src: &Source) -> Result<Live> {
         let mut sess = Session::connect(src).await?;
         let describe = sess.describe().await?;
-        if describe.codec != Codec::H264 {
+        let Some(kind) = describe.kind() else {
             return Err(Error::Codec(describe.codec.name()));
-        }
+        };
         sess.play(&describe).await?;
-        let dep = Depacketizer::new(describe.sps.clone(), describe.pps.clone());
+        let dep = Depacketizer::new(kind, describe.vps.clone(), describe.sps.clone(), describe.pps.clone());
         Ok(Live { sess, dep, sent_gen: None, describe })
     }
 

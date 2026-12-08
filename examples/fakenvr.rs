@@ -4,7 +4,9 @@
 //!   ffmpeg -f lavfi -i testsrc=size=320x240:rate=15 -t 10 -pix_fmt yuv420p \
 //!          -c:v libx264 -profile:v baseline -g 30 -bsf:v h264_mp4toannexb -f h264 test.h264
 //!   cargo run --example fakenvr -- test.h264 [--rtsp 8554] [--http 8080] [--user admin] [--pass admin]
-//!          [--http-auth] [--fps 15]
+//!          [--http-auth] [--fps 15] [--hevc test.h265]
+//!
+//! Channels 1 and 2 serve the H.264 file; channel 3 serves the H.265 file (if given).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -17,10 +19,17 @@ use tokio::sync::Mutex as AMutex;
 
 type Writer = Arc<AMutex<OwnedWriteHalf>>;
 
-struct Cfg {
+/// A looped Annex-B file.
+struct Clip {
+    hevc: bool,
     aus: Vec<Vec<Vec<u8>>>, // access units -> NALs
-    sps: Vec<u8>,
-    pps: Vec<u8>,
+    /// H.264: [sps, pps]; H.265: [vps, sps, pps]
+    params: Vec<Vec<u8>>,
+}
+
+struct Cfg {
+    h264: Clip,
+    h265: Option<Clip>,
     user: String,
     pass: String,
     fps: u32,
@@ -133,7 +142,8 @@ async fn read_head<R: AsyncRead + Unpin>(r: &mut R, buf: &mut Vec<u8>) -> Option
 }
 
 /// Handle one RTSP request; returns the reply text and whether to start streaming.
-fn rtsp_reply(cfg: &Cfg, first: &str, h: &HashMap<String, String>) -> (String, bool) {
+/// Returns the reply and, for PLAY, whether to stream the H.265 clip.
+fn rtsp_reply(cfg: &Cfg, first: &str, h: &HashMap<String, String>) -> (String, Option<bool>) {
     let mut it = first.split_whitespace();
     let method = it.next().unwrap_or("");
     let uri = it.next().unwrap_or("");
@@ -144,51 +154,67 @@ fn rtsp_reply(cfg: &Cfg, first: &str, h: &HashMap<String, String>) -> (String, b
                 "RTSP/1.0 401 Unauthorized\r\nCSeq: {cseq}\r\nWWW-Authenticate: Digest realm=\"Login to fake\", nonce=\"{}\"\r\n\r\n",
                 cfg.nonce
             ),
-            false,
+            None,
         );
     }
     let base = uri.trim_end_matches('/').to_string();
     match method {
         "DESCRIBE" => {
-            if !uri.contains("channel=1") && !uri.contains("channel=2") {
-                return (format!("RTSP/1.0 404 Not Found\r\nCSeq: {cseq}\r\n\r\n"), false);
+            let hevc = uri.contains("channel=3") && cfg.h265.is_some();
+            if !uri.contains("channel=1") && !uri.contains("channel=2") && !hevc {
+                return (format!("RTSP/1.0 404 Not Found\r\nCSeq: {cseq}\r\n\r\n"), None);
             }
-            let sdp = format!(
-                "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=Media Server\r\nt=0 0\r\na=control:*\r\nm=video 0 RTP/AVP 96\r\na=control:trackID=0\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1;sprop-parameter-sets={},{}\r\nm=audio 0 RTP/AVP 8\r\na=control:trackID=1\r\na=rtpmap:8 PCMA/8000\r\n",
-                b64(&cfg.sps),
-                b64(&cfg.pps)
-            );
+            let head = "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=Media Server\r\nt=0 0\r\na=control:*\r\n";
+            let audio = "m=audio 0 RTP/AVP 8\r\na=control:trackID=1\r\na=rtpmap:8 PCMA/8000\r\n";
+            let video = match &cfg.h265 {
+                Some(c) if hevc => format!(
+                    "m=video 0 RTP/AVP 98\r\na=control:trackID=0\r\na=rtpmap:98 H265/90000\r\na=fmtp:98 sprop-vps={};sprop-sps={};sprop-pps={}\r\n",
+                    b64(&c.params[0]),
+                    b64(&c.params[1]),
+                    b64(&c.params[2])
+                ),
+                _ => format!(
+                    "m=video 0 RTP/AVP 96\r\na=control:trackID=0\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1;sprop-parameter-sets={},{}\r\n",
+                    b64(&cfg.h264.params[0]),
+                    b64(&cfg.h264.params[1])
+                ),
+            };
+            let sdp = format!("{head}{video}{audio}");
             (
                 format!(
                     "RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nContent-Base: {base}/\r\nContent-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{sdp}",
                     sdp.len()
                 ),
-                false,
+                None,
             )
         }
         "SETUP" => (
             format!(
                 "RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nSession: 4242;timeout=60\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n"
             ),
-            false,
+            None,
         ),
-        "PLAY" => (format!("RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nSession: 4242\r\n\r\n"), true),
+        "PLAY" => (
+            format!("RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nSession: 4242\r\n\r\n"),
+            Some(uri.contains("channel=3") && cfg.h265.is_some()),
+        ),
         _ => (
             format!(
                 "RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nPublic: OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN, GET_PARAMETER\r\n\r\n"
             ),
-            false,
+            None,
         ),
     }
 }
 
-async fn stream(cfg: Arc<Cfg>, w: Writer) {
+async fn stream(cfg: Arc<Cfg>, w: Writer, hevc: bool) {
+    let clip = if hevc { cfg.h265.as_ref().expect("h265 clip") } else { &cfg.h264 };
     let mut seq: u16 = 0;
     let mut ts: u32 = 0x1234_5678;
     let step = 90_000 / cfg.fps;
     let mut tick = tokio::time::interval(Duration::from_millis(1000 / u64::from(cfg.fps)));
     loop {
-        for au in &cfg.aus {
+        for au in &clip.aus {
             tick.tick().await;
             let mut out = Vec::new();
             for (ni, nal) in au.iter().enumerate() {
@@ -197,17 +223,23 @@ async fn stream(cfg: Arc<Cfg>, w: Writer) {
                 if nal.len() <= 1400 {
                     pkts.push(nal.clone());
                 } else {
-                    let (hdr, body) = (nal[0], &nal[1..]);
-                    let chunks: Vec<&[u8]> = body.chunks(1400).collect();
+                    // FU-A (H.264, 1-byte NAL header) or FU (H.265, 2-byte header)
+                    let hlen = if clip.hevc { 2 } else { 1 };
+                    let chunks: Vec<&[u8]> = nal[hlen..].chunks(1400).collect();
                     for (ci, c) in chunks.iter().enumerate() {
-                        let mut fh = hdr & 0x1f;
+                        let mut flags = 0;
                         if ci == 0 {
-                            fh |= 0x80;
+                            flags |= 0x80;
                         }
                         if ci + 1 == chunks.len() {
-                            fh |= 0x40;
+                            flags |= 0x40;
                         }
-                        let mut p = vec![(hdr & 0xe0) | 28, fh];
+                        let mut p = if clip.hevc {
+                            let t = (nal[0] >> 1) & 0x3f;
+                            vec![(nal[0] & 0x81) | (49 << 1), nal[1], flags | t]
+                        } else {
+                            vec![(nal[0] & 0xe0) | 28, flags | (nal[0] & 0x1f)]
+                        };
                         p.extend_from_slice(c);
                         pkts.push(p);
                     }
@@ -245,8 +277,8 @@ async fn rtsp_conn(cfg: Arc<Cfg>, sock: TcpStream) {
         if w.lock().await.write_all(reply.as_bytes()).await.is_err() {
             break;
         }
-        if play && streaming.is_none() {
-            streaming = Some(tokio::spawn(stream(cfg.clone(), w.clone())));
+        if let (Some(hevc), None) = (play, &streaming) {
+            streaming = Some(tokio::spawn(stream(cfg.clone(), w.clone(), hevc)));
         }
         if first.starts_with("TEARDOWN") {
             break;
@@ -313,8 +345,8 @@ async fn http_conn(cfg: Arc<Cfg>, sock: TcpStream) {
             if out.lock().await.write_all(reply.as_bytes()).await.is_err() {
                 return;
             }
-            if play && streaming.is_none() {
-                streaming = Some(tokio::spawn(stream(cfg.clone(), out.clone())));
+            if let (Some(hevc), None) = (play, &streaming) {
+                streaming = Some(tokio::spawn(stream(cfg.clone(), out.clone(), hevc)));
             }
         }
         let mut t = [0u8; 4096];
@@ -333,6 +365,27 @@ async fn http_conn(cfg: Arc<Cfg>, sock: TcpStream) {
     }
 }
 
+fn load_clip(path: &str, hevc: bool) -> Clip {
+    let data = std::fs::read(path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+    let nal_type = |n: &[u8]| if hevc { (n[0] >> 1) & 0x3f } else { n[0] & 0x1f };
+    let param_types: &[u8] = if hevc { &[32, 33, 34] } else { &[7, 8] };
+    let mut params = vec![Vec::new(); param_types.len()];
+    let mut aus = Vec::new();
+    let mut cur = Vec::new();
+    for n in split_annexb(&data) {
+        let t = nal_type(&n);
+        if let Some(i) = param_types.iter().position(|&p| p == t) {
+            params[i] = n.clone();
+        }
+        let vcl = if hevc { t < 32 } else { t == 1 || t == 5 };
+        cur.push(n);
+        if vcl {
+            aus.push(std::mem::take(&mut cur));
+        }
+    }
+    Clip { hevc, aus, params }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -340,28 +393,11 @@ async fn main() {
     let opt = |name: &str, def: &str| -> String {
         args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned().unwrap_or(def.to_string())
     };
-    let data = std::fs::read(file).expect("read h264 file");
-    let nals = split_annexb(&data);
-    let mut sps = Vec::new();
-    let mut pps = Vec::new();
-    let mut aus = Vec::new();
-    let mut cur = Vec::new();
-    for n in nals {
-        match n[0] & 0x1f {
-            7 => sps = n.clone(),
-            8 => pps = n.clone(),
-            _ => {}
-        }
-        let vcl = matches!(n[0] & 0x1f, 1 | 5);
-        cur.push(n);
-        if vcl {
-            aus.push(std::mem::take(&mut cur));
-        }
-    }
+    let h264 = load_clip(file, false);
+    let h265 = args.iter().position(|a| a == "--hevc").and_then(|i| args.get(i + 1)).map(|f| load_clip(f, true));
     let cfg = Arc::new(Cfg {
-        aus,
-        sps,
-        pps,
+        h264,
+        h265,
         user: opt("--user", "admin"),
         pass: opt("--pass", "admin"),
         fps: opt("--fps", "15").parse().unwrap(),
@@ -369,7 +405,11 @@ async fn main() {
         tunnels: Mutex::new(HashMap::new()),
         nonce: format!("{:x}", md5::compute(format!("{:?}", std::time::SystemTime::now()))),
     });
-    eprintln!("fakenvr: {} access units", cfg.aus.len());
+    eprintln!(
+        "fakenvr: {} H.264 access units, {} H.265",
+        cfg.h264.aus.len(),
+        cfg.h265.as_ref().map_or(0, |c| c.aus.len())
+    );
     let rtsp = TcpListener::bind(("127.0.0.1", opt("--rtsp", "8554").parse::<u16>().unwrap())).await.unwrap();
     let http = TcpListener::bind(("127.0.0.1", opt("--http", "8081").parse::<u16>().unwrap())).await.unwrap();
     let c2 = cfg.clone();

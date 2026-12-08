@@ -1,5 +1,6 @@
 // camrelay web app: login, camera grid, full-screen view, account. Admin pages live in admin.js.
 import { Player, canPlay, isOldIphone } from './player.js';
+import { canInstall, installCard, openInstall } from './install.js';
 
 // ------------------------------------------------------------------ helpers
 
@@ -25,6 +26,9 @@ const SVG = {
   trash: '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
   plug: '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
   alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  smartphone: '<rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/>',
+  share: '<path d="M12 3v12"/><path d="m8 7 4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/>',
+  dots: '<circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/>',
   wifioff: '<path d="M12 20h.01"/><path d="M8.5 16.43a5 5 0 0 1 7 0"/><path d="M2 2l20 20"/><path d="M5 12.86a10 10 0 0 1 5.17-2.69"/><path d="M19 12.86a10 10 0 0 0-2-1.43"/><path d="M2 8.82a15 15 0 0 1 4.17-2.65"/><path d="M10.66 5c4.01-.36 8.14.9 11.34 3.76"/>',
 };
 
@@ -353,6 +357,7 @@ function accountSheet() {
     body: h('div.stack',
       h('div.field', h('span.field-label', t('account.language')), langSwitch(async (c) => { d.close(); await changeLang(c); })),
       h('div.stack-tight',
+        canInstall() ? button(t('install.menu'), { icon: 'smartphone', onclick: () => { d.close(); openInstall(); } }) : null,
         button(t('account.change_password'), { icon: 'key', onclick: () => { d.close(); passwordDialog(); } }),
         button(t('account.logout'), {
           icon: 'logout',
@@ -402,7 +407,7 @@ function passwordDialog() {
 
 const STATE_TEXT = {
   connecting: 'st.connecting', retrying: 'st.retrying', busy: 'st.busy', auth: 'st.auth', disabled: 'st.disabled',
-  codec: 'st.codec', unsupported: 'st.unsupported', forbidden: 'st.forbidden', notfound: 'st.notfound', gone: 'st.notfound',
+  codec: 'st.codec', unsupported: 'st.unsupported', unsupported_hevc: 'st.unsupported_hevc', forbidden: 'st.forbidden', notfound: 'st.notfound', gone: 'st.notfound',
   stopped: null, live: null, reconfig: 'st.connecting', kicked: 'st.kicked', unauthorized: 'st.kicked',
 };
 
@@ -417,7 +422,7 @@ function makePlayer(video, camId, overlay) {
   const p = new Player(video, camId, (s) => {
     const key = STATE_TEXT[s];
     overlay.hidden = !key && s !== 'connecting';
-    overlay.dataset.kind = ['auth', 'codec', 'unsupported', 'forbidden', 'notfound', 'gone'].includes(s) ? 'error'
+    overlay.dataset.kind = ['auth', 'codec', 'unsupported', 'unsupported_hevc', 'forbidden', 'notfound', 'gone'].includes(s) ? 'error'
       : s === 'retrying' || s === 'busy' ? 'warn' : 'info';
     overlay.querySelector('.ov-text').textContent = key ? t(key) : '';
     if (s === 'kicked' || s === 'unauthorized') {
@@ -482,7 +487,7 @@ async function gridView() {
   const groups = data.groups;
   if (!groups.length) {
     const admin = state.me.role === 'admin';
-    main.replaceChildren(h('div.empty', { role: 'status' },
+    main.replaceChildren(installCard() || '', h('div.empty', { role: 'status' },
       h('div.empty-icon', icon('camera')),
       h('h2', t('grid.empty_title')),
       h('p.muted', t(admin ? 'grid.empty_admin' : 'grid.empty_viewer')),
@@ -557,7 +562,7 @@ async function gridView() {
     sel.value = filter;
     toolbar.push(h('div.toolbar', sel));
   }
-  main.replaceChildren(...toolbar, sections);
+  main.replaceChildren(...[installCard(), ...toolbar, sections].filter(Boolean));
   renderGroups();
 }
 
