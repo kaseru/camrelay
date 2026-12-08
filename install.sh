@@ -12,6 +12,9 @@
 # Works on Debian/Ubuntu (systemd) and OpenWrt (procd), on x86_64, aarch64, armv7 and mipsel.
 
 set -eu
+# Hardened servers often use umask 077: the binary would become root-only and the service
+# (which runs as its own unprivileged user) could not execute it.
+umask 022
 
 REPO="kaseru/camrelay"
 VERSION="${CAMRELAY_VERSION:-latest}"
@@ -227,7 +230,7 @@ UPGRADE=no
 stop_service
 mkdir -p "$(dirname "$BIN")"
 # cp + mv: never leave a half-written binary
-cp "$TMP/camrelay" "$BIN.new" && mv -f "$BIN.new" "$BIN"
+cp "$TMP/camrelay" "$BIN.new" && chmod 755 "$BIN.new" && mv -f "$BIN.new" "$BIN"
 if [ "$INIT" = systemd ]; then write_systemd; else write_procd; fi
 
 sleep 1
