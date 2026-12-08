@@ -32,12 +32,21 @@ export function canInstall() {
   return !installed && !isStandalone() && platform() !== 'other';
 }
 
+// Browser on iPhone/iPad: each one puts the Share button somewhere else.
+function iosBrowser() {
+  const ua = navigator.userAgent;
+  if (/CriOS/.test(ua)) return 'chrome';
+  if (/EdgiOS|FxiOS|OPiOS|YaBrowser/.test(ua)) return 'other';
+  return 'safari';
+}
+
 function steps(kind) {
   const share = h('span.inline-icon', icon('share'));
   const dots = h('span.inline-icon', icon('dots'));
+  const first = { safari: 'install.ios_1', chrome: 'install.ios_chrome_1', other: 'install.ios_other_1' }[iosBrowser()];
   const rows = kind === 'ios'
     ? [
-        [t('install.ios_1_before'), share, t('install.ios_1_after')],
+        [t(`${first}_before`), share, t(`${first}_after`)],
         [t('install.ios_2')],
         [t('install.ios_3')],
       ]
