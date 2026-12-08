@@ -10,6 +10,7 @@ const TABS = [
   ['nvrs', 'server'],
   ['cameras', 'camera'],
   ['users', 'users'],
+  ['remote', 'globe'],
   ['status', 'activity'],
 ];
 
@@ -35,7 +36,7 @@ export async function adminView(tab) {
     return;
   }
   body.setAttribute('aria-busy', 'false');
-  const render = { nvrs: renderNvrs, cameras: renderCameras, users: renderUsers, status: renderStatus }[tab];
+  const render = { nvrs: renderNvrs, cameras: renderCameras, users: renderUsers, remote: renderRemote, status: renderStatus }[tab];
   const rerender = async () => {
     if (!document.body.contains(body)) return;
     try { await load(); } catch (_) { return; }
@@ -43,7 +44,7 @@ export async function adminView(tab) {
   };
   render(body, rerender);
   // Live status: refresh every 5 s while an admin page with status is open.
-  if (tab === 'status' || tab === 'nvrs') {
+  if (tab === 'status' || tab === 'nvrs' || tab === 'remote') {
     pollTimer = setInterval(() => {
       if (!document.body.contains(body)) return clearInterval(pollTimer);
       if (document.hidden || document.querySelector('.backdrop')) return;
@@ -551,4 +552,88 @@ function renderStatus(body, rerender) {
     section(t('status.nvrs'), null, null, nvrs),
     section(t('status.limits'), null, null, limit),
     section(t('status.login_log'), t('status.login_log_desc'), null, log)));
+}
+
+// ------------------------------------------------------------------ remote access (Cloudflare Tunnel)
+
+const TUNNEL_KIND = { connected: 'success', connecting: 'warning', error: 'danger', off: 'neutral' };
+
+function renderRemote(body, rerender) {
+  const tn = data.tunnel;
+  // Keep a half-typed token across the 5 s refresh.
+  const typing = body.querySelector('#tunnel-token');
+  const draft = typing ? typing.value : '';
+
+  const status = h('div.tunnel-status',
+    badge(t(`tunnel.status.${tn.status}`), TUNNEL_KIND[tn.status] || 'neutral', true),
+    tn.status === 'connected' && tn.hostnames.length
+      ? h('div.tunnel-hosts', tn.hostnames.map((host) => h('a.mono', { href: `https://${host}`, target: '_blank', rel: 'noopener' }, `https://${host}`)))
+      : null,
+    tn.status === 'connected' && !tn.hostnames.length ? h('p.muted.small', t('tunnel.no_hostname')) : null,
+    tn.status === 'error'
+      ? h('p.tunnel-error', tn.error === 'bad_token' ? t('err.bad_token') : tn.error)
+      : null,
+    tn.status === 'connecting' && tn.error
+      ? h('div.tunnel-retry', h('span.small.muted', t('tunnel.last_error')),
+        tn.error === 'rejected' ? h('p.tunnel-error', t('tunnel.err.rejected')) : h('p.mono.tunnel-error', tn.error))
+      : null);
+
+  const input = h('input#tunnel-token', {
+    type: 'password', autocomplete: 'off', spellcheck: 'false', value: draft,
+    placeholder: t('tunnel.token_placeholder'), 'aria-label': t('tunnel.token'),
+  });
+  const alert = h('div.alert', { role: 'alert', hidden: true });
+  const connect = button(t(tn.configured ? 'tunnel.replace' : 'tunnel.connect'), { variant: 'primary', type: 'submit' });
+  const form = h('form.form', {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      alert.hidden = true;
+      if (!input.value.trim()) {
+        alert.textContent = t('err.bad_token');
+        alert.hidden = false;
+        return;
+      }
+      setBusy(connect, true, t('common.saving'));
+      try {
+        await api('/api/admin/tunnel', { token: input.value });
+        input.value = '';
+        toast(t('tunnel.saved'));
+        await rerender();
+      } catch (err) {
+        alert.textContent = errText(err.code);
+        alert.hidden = false;
+      } finally {
+        setBusy(connect, false);
+      }
+    },
+  }, alert, field(t('tunnel.token'), input, t('tunnel.token_hint')), h('div.form-actions', connect));
+
+  const steps = h('ol.steps',
+    [
+      [t('tunnel.step1')],
+      [t('tunnel.step2')],
+      [t('tunnel.step3_before'), h('code', 'localhost:8080'), t('tunnel.step3_after')], // i18n-ok
+    ].map((r, i) => h('li', h('span.step-num', String(i + 1)), h('span.step-text', r))));
+
+  const disconnect = tn.configured
+    ? button(t('tunnel.disconnect'), {
+        variant: 'ghost-danger', icon: 'x',
+        onclick: async () => {
+          const ok = await confirmDialog({ title: t('tunnel.disconnect_title'), description: t('tunnel.disconnect_desc'), confirm: t('tunnel.disconnect') });
+          if (!ok) return;
+          try {
+            await api('/api/admin/tunnel', { token: null });
+            toast(t('tunnel.removed'));
+            rerender();
+          } catch (err) {
+            toast(errText(err.code), 'error');
+          }
+        },
+      })
+    : null;
+
+  body.replaceChildren(h('div.stack-lg',
+    section(t('tunnel.title'), t('tunnel.desc'), disconnect, h('div.stack', status)),
+    section(t(tn.configured ? 'tunnel.change_title' : 'tunnel.setup_title'), null, null, h('div.stack', tn.configured ? null : steps, form)),
+  ));
 }

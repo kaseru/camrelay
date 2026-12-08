@@ -62,16 +62,19 @@ camrelay --version
 - `--max-streams`: cameras streaming at once (default 4 on MIPS, 16 elsewhere; can also be set in Settings › Status). Above it viewers see "server is busy".
 - `record` is a test tool: it writes N seconds of a stream to an MP4 file, reconnecting as needed.
 
-### Putting it on the Internet (Cloudflare Tunnel, no open port)
+### Putting it on the Internet (built-in Cloudflare Tunnel, no open port)
 
-camrelay has no HTTPS on purpose (TLS is expensive on routers without FPU). Use a Cloudflare Tunnel on a Debian/Ubuntu box (not on the router: `cloudflared` needs ~30 MB RAM):
+camrelay has a Cloudflare Tunnel client built in (via [libcfd](https://github.com/PeronGH/libcfd)), so nothing else has to run, even on a 128 MB router:
 
 1. The domain must use Cloudflare's name servers.
-2. Cloudflare dashboard › Zero Trust › Networks › Tunnels › *Create a tunnel* › *Cloudflared*. Copy the `sudo cloudflared service install <token>` command it shows and run it on the server (install `cloudflared` first with the command shown on the same page).
-3. In the tunnel, add a *Public hostname*: e.g. `cam.example.com`, service type `HTTP`, URL `localhost:8080` (or `<camrelay-ip>:8080` if camrelay runs on another machine).
-4. Open `https://cam.example.com`. WebSocket works through the tunnel without extra settings.
+2. Cloudflare dashboard › Zero Trust › Networks › Tunnels › *Create a tunnel* › *Cloudflared*. Copy the install command it shows (it contains the token). You do **not** need to install `cloudflared`.
+3. camrelay › Settings › *Remote access*: paste the token (or the whole command line) and press *Connect*.
+4. In the tunnel, add a *Public hostname*, e.g. `cam.example.com`, type `HTTP`, URL `localhost:8080` (camrelay answers it in-process; the URL is not dialed).
+5. Open `https://cam.example.com`.
 
-camrelay always trusts a proxy on the same machine (127.0.0.1 / ::1), so login lockout and the sign-in log see the visitor's real IP and cookies get `Secure`. If `cloudflared` runs on another machine, add its IP with `--trust-proxy` (edit `ExecStart` in `/etc/systemd/system/camrelay.service`). Never port-forward straight to camrelay or to the NVR.
+Everything leaving through the tunnel is encrypted once per viewer. Run `camrelay bench` on the device to see how much it can carry (it prints Mbit/s and an estimate of sub streams). On CPUs without AES instructions (MIPS, 32-bit ARM) camrelay prefers ChaCha20-Poly1305 automatically.
+
+You can still use an external `cloudflared` or reverse proxy instead: a proxy on the same machine (127.0.0.1) is always trusted for the visitor's IP; add others with `--trust-proxy`. Never port-forward straight to camrelay or to the NVR.
 
 ### Development
 
@@ -132,14 +135,17 @@ Script tự chọn bản đúng loại máy, kiểm mã SHA-256, cài thành d�
 3. *Thử kết nối* liệt kê các kênh kèm codec và độ phân giải (chỉ gửi lệnh DESCRIBE, không đổi gì trên đầu thu). Đánh dấu kênh cần thêm.
 4. Quản trị › Người dùng: thêm người xem, cấp quyền cả đầu thu (gồm camera thêm sau) hoặc từng camera.
 
-### Đưa ra Internet bằng Cloudflare Tunnel (không mở port)
+### Đưa ra Internet bằng Cloudflare Tunnel có sẵn (không mở port)
+
+camrelay có sẵn Cloudflare Tunnel bên trong, không cần cài `cloudflared`, chạy được cả trên router 128MB:
 
 1. Tên miền phải đang dùng name server của Cloudflare.
-2. Trang Cloudflare › Zero Trust › Networks › Tunnels › *Create a tunnel* › *Cloudflared*. Chạy lệnh cài `cloudflared` và lệnh `sudo cloudflared service install <token>` mà trang đó đưa ra trên máy chủ (không chạy trên R3).
-3. Trong tunnel, thêm *Public hostname*: ví dụ `cam.tenmien.com`, kiểu `HTTP`, URL `localhost:8080`.
-4. Mở `https://cam.tenmien.com` là xem được từ mọi nơi.
+2. Trang Cloudflare › Zero Trust › Networks › Tunnels › *Create a tunnel* › *Cloudflared*. Chép lệnh cài mà trang đưa ra (trong đó có token). **Không cần** cài cloudflared.
+3. camrelay › Quản trị › *Truy cập từ xa*: dán token (hoặc nguyên dòng lệnh), bấm *Kết nối*.
+4. Trong tunnel, thêm *Public hostname*: ví dụ `cam.tenmien.com`, kiểu `HTTP`, URL `localhost:8080`.
+5. Mở `https://cam.tenmien.com`.
 
-camrelay luôn tin proxy chạy trên cùng máy (127.0.0.1), nên chống dò mật khẩu và nhật ký đăng nhập thấy đúng IP thật của người truy cập. `cloudflared` chạy ở máy khác thì thêm IP máy đó bằng `--trust-proxy`.
+Mọi dữ liệu ra tunnel được mã hoá, mỗi người xem một lần. Chạy `camrelay bench` trên máy để biết máy chở được bao nhiêu (in ra Mbit/s và số luồng phụ ước tính).
 
 ### Số đo
 

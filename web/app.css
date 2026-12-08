@@ -382,3 +382,13 @@ input[type="checkbox"] { width: 18px; height: 18px; margin: 0; accent-color: var
 .inline-icon { display: inline-flex; vertical-align: -3px; margin: 0 2px; padding: 1px; border-radius: var(--radius-sm); background: var(--muted); }
 .inline-icon .icon { width: 16px; height: 16px; }
 .steps-title { font-size: 14px; font-weight: 600; }
+
+/* ---------- remote access */
+.tunnel-status { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.tunnel-hosts { display: flex; flex-direction: column; gap: 4px; }
+.tunnel-hosts a { color: var(--primary); font-size: 14px; overflow-wrap: anywhere; }
+.tunnel-hosts a:hover { text-decoration: underline; }
+.tunnel-error { color: var(--destructive); overflow-wrap: anywhere; }
+.form-actions { display: flex; justify-content: flex-end; }
+.steps code { font-family: var(--font-mono); font-size: 13px; padding: 1px 6px; border-radius: var(--radius-sm); background: var(--muted); }
+.tunnel-retry { display: flex; flex-direction: column; gap: 4px; }

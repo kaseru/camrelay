@@ -74,6 +74,7 @@ Một file chạy duy nhất đặt trong mạng LAN. Nó lấy hình từ đầ
 - Chưa thử với đầu thu Dahua thật.
 
 Quyết định thêm khi triển khai:
+- **Cloudflare Tunnel có sẵn trong camrelay** (thư viện libcfd, Rust, HTTP/2 tới Cloudflare): người dùng muốn chạy được cả trên R3 mà không cần `cloudflared`. Điều này thay đổi hai ràng buộc cũ: app giờ có TLS (chỉ cho kết nối ra Cloudflare, không phục vụ HTTPS trực tiếp) và dùng `ring` (có mã C, build chéo qua cross vẫn được). Bản mipsel 2,24MB. Trên CPU không có lệnh AES ưu tiên ChaCha20. Chi phí mã hoá tính theo số người xem; `camrelay bench` đo trên máy thật. Chưa đo RAM/CPU trên R3.
 - H.265: chuyển thẳng cho trình duyệt (vẫn không giải mã, không chuyển mã). Chỉ máy có bộ giải mã H.265 xem được; máy khác hiện thông báo chuyển sang luồng phụ. Luồng có B-frame chưa hỗ trợ (camera IP thường không dùng).
 - Điện thoại có nút "Thêm vào màn hình chính" (manifest + hướng dẫn theo từng loại máy).
 - Sai mật khẩu đầu thu: phía server chỉ thử một lần rồi đánh dấu "sai tài khoản", không tự thử lại cho tới khi admin lưu lại đầu thu hoặc "Thử kết nối" thành công (giai đoạn 2 cho thử lại có giãn cách, giai đoạn 5 đòi chỉ thử một lần — áp dụng: lệnh `record` thử lại, server thì không).

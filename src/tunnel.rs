@@ -39,6 +39,78 @@ pub fn install_crypto() {
     let _ = provider.install_default();
 }
 
+/// libcfd retries failed connections on its own and only reports why through `tracing`. Forward its
+/// warnings to our log (once per distinct message) and show the latest one on the admin page, so a
+/// wrong token or a blocked network is visible instead of an endless "connecting".
+struct WarnSink;
+
+static SINK_APP: std::sync::OnceLock<Arc<App>> = std::sync::OnceLock::new();
+
+struct MessageVisitor(String);
+
+impl tracing::field::Visit for MessageVisitor {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0 = format!("{value:?}");
+        } else if self.0.is_empty() || field.name() == "error" {
+            use std::fmt::Write;
+            let _ = write!(self.0, " {}={value:?}", field.name());
+        }
+    }
+}
+
+impl tracing::Subscriber for WarnSink {
+    fn enabled(&self, m: &tracing::Metadata<'_>) -> bool {
+        *m.level() <= tracing::Level::WARN && m.target().starts_with("libcfd")
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut v = MessageVisitor(String::new());
+        event.record(&mut v);
+        let msg: String = v.0.trim().chars().take(300).collect();
+        // Cloudflare does not know this tunnel: wrong token, or the tunnel was deleted.
+        let shown = if msg.contains("Failed to get tunnel") || msg.contains("Unauthorized") {
+            "rejected".to_string()
+        } else {
+            msg.clone()
+        };
+        if should_log(&msg) {
+            log!("tunnel: {msg}");
+        }
+        if let Some(app) = SINK_APP.get() {
+            app.update_tunnel(|t| {
+                if t.status != "connected" {
+                    t.error = shown;
+                }
+            });
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// The same retry error repeats every few seconds: log each distinct message at most every 10 minutes.
+fn should_log(msg: &str) -> bool {
+    use std::collections::HashMap;
+    use std::time::Instant;
+    static SEEN: std::sync::Mutex<Option<HashMap<String, Instant>>> = std::sync::Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let seen = seen.get_or_insert_with(HashMap::new);
+    let now = Instant::now();
+    seen.retain(|_, t| now.duration_since(*t) < Duration::from_secs(600));
+    // Ignore numbers (retry delays, attempt counts) so the same failure counts as one message.
+    let key: String = msg.chars().filter(|c| !c.is_ascii_digit()).collect();
+    if seen.contains_key(&key) || seen.len() > 50 {
+        return false;
+    }
+    seen.insert(key, now);
+    true
+}
+
 /// Check a token without connecting.
 pub fn token_valid(token: &str) -> bool {
     NamedTunnel::from_token(token.trim()).is_ok()
@@ -46,6 +118,8 @@ pub fn token_valid(token: &str) -> bool {
 
 /// Keeps the tunnel up while a token is configured; restarts when the token changes.
 pub async fn run(app: Arc<App>) {
+    let _ = SINK_APP.set(app.clone());
+    let _ = tracing::subscriber::set_global_default(WarnSink);
     #[cfg(feature = "quick-tunnel-test")]
     if std::env::var_os("CAMRELAY_QUICK_TUNNEL").is_some() {
         return run_quick(app).await;
@@ -75,6 +149,8 @@ pub async fn run(app: Arc<App>) {
         let on_config = app.clone();
         let options = EdgeOptions {
             transport: Transport::H2,
+            // IPv4 like cloudflared's default: many home networks and routers have no IPv6 route.
+            edge_ip_version: Some("4".into()),
             on_connected: Some(Arc::new(move || {
                 let first = on_connected.tunnel_state().status != "connected";
                 on_connected.update_tunnel(|t| {
@@ -121,7 +197,7 @@ async fn run_quick(app: Arc<App>) {
         t.status = "connected";
         t.hostnames = vec![tunnel.hostname.clone()];
     });
-    let options = EdgeOptions { transport: Transport::H2, ..Default::default() };
+    let options = EdgeOptions { transport: Transport::H2, edge_ip_version: Some("4".into()), ..Default::default() };
     let origin = Origin::http(CamOrigin { app: app.clone() }).with_websocket(CamOrigin { app: app.clone() });
     if let Err(e) = EdgeConnector::new(options).run(Tunnel::quick(tunnel), origin, std::future::pending()).await {
         log!("quick tunnel stopped: {e}");
@@ -244,5 +320,35 @@ impl StreamOrigin<WebSocketResponder> for CamOrigin {
                 Reply::Http(_) => {}
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req(headers: &[(&'static str, &str)]) -> libcfd::Request {
+        let mut h = ::http::HeaderMap::new();
+        for (k, v) in headers {
+            h.insert(::http::HeaderName::from_static(k), ::http::HeaderValue::from_str(v).unwrap());
+        }
+        libcfd::Request::new(::http::Method::GET, "/api/me".parse().unwrap(), h, Body::empty())
+    }
+
+    #[test]
+    fn tunnel_requests_are_never_local() {
+        let none: [IpAddr; 0] = [];
+        let r = to_request(&req(&[("cf-connecting-ip", "203.0.113.5")]), vec![]);
+        assert_eq!(r.client_ip(&none), "203.0.113.5".parse::<IpAddr>().unwrap());
+        assert!(r.is_https(&none));
+        // No visitor address: 0.0.0.0, which is not a private/loopback address.
+        let r = to_request(&req(&[]), vec![]);
+        assert_eq!(r.client_ip(&none), IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        assert_eq!(r.path, "/api/me");
+    }
+
+    #[test]
+    fn token_check() {
+        assert!(!token_valid("not-a-token"));
     }
 }
