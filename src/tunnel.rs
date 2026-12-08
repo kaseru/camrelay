@@ -25,7 +25,7 @@ pub fn install_crypto() {
     // and aws-lc (which has it) does not build for MIPS.
     #[allow(deprecated)]
     let mut provider = rustls::crypto::ring::default_provider();
-    if !cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
+    if !has_aes_instructions() {
         use rustls::CipherSuite::*;
         provider.cipher_suites.sort_by_key(|s| {
             !matches!(
@@ -121,6 +121,32 @@ fn should_log(msg: &str) -> bool {
     true
 }
 
+/// AES-GCM is only fast with hardware AES. Many low-end x86 CPUs (e.g. Celeron J1800) and all MIPS
+/// routers lack it; there ChaCha20 is several times faster (see `camrelay bench`).
+fn has_aes_instructions() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("aes") && std::arch::is_x86_feature_detected!("pclmulqdq")
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        std::arch::is_aarch64_feature_detected!("aes")
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        false
+    }
+}
+
+/// Cipher the tunnel offers first on this machine (shown by `camrelay bench`).
+pub fn preferred_cipher() -> &'static str {
+    if has_aes_instructions() {
+        "AES-128-GCM (CPU has AES instructions)"
+    } else {
+        "ChaCha20-Poly1305 (no AES instructions)"
+    }
+}
+
 /// Check a token without connecting.
 pub fn token_valid(token: &str) -> bool {
     NamedTunnel::from_token(token.trim()).is_ok()
@@ -172,7 +198,10 @@ pub async fn run(app: Arc<App>) {
                 }
             })),
             on_remote_configuration: Some(Arc::new(move |c: libcfd::RemoteConfiguration| {
-                log!("tunnel: public hostnames {:?}", c.hostnames);
+                // Cloudflare re-sends the configuration every few seconds: log only changes.
+                if on_config.tunnel_state().hostnames != c.hostnames {
+                    log!("tunnel: public hostnames {:?}", c.hostnames);
+                }
                 on_config.update_tunnel(|t| t.hostnames = c.hostnames);
             })),
             ..Default::default()

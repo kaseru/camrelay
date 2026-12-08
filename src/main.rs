@@ -200,6 +200,7 @@ fn bench() {
     use ring::aead::{AES_128_GCM, Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
     let mut buf = vec![0u8; 16 * 1024];
     println!("camrelay {VERSION} ({}): encryption speed, 16 KB records", arch());
+    println!("  tunnel uses: {}", tunnel::preferred_cipher());
     for (name, alg) in [("ChaCha20-Poly1305", &CHACHA20_POLY1305), ("AES-128-GCM", &AES_128_GCM)] {
         let key = LessSafeKey::new(UnboundKey::new(alg, &vec![7u8; alg.key_len()]).expect("key"));
         let start = std::time::Instant::now();
