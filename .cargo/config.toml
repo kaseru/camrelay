@@ -1,5 +1,5 @@
-# mipsel-unknown-linux-musl (tier 3) links dynamically by default; OpenWrt needs one static file.
-# Rust ships no self-contained crt objects for this target, so use the musl toolchain's own,
-# and build a plain (non-PIE) static executable, which is also smaller on MIPS.
+# mipsel-unknown-linux-musl (tier 3) links dynamically by default; we ship one static file.
+# Rust has no bundled musl start files for this target, so let the musl-cross gcc supply them,
+# and use a plain static executable (no static-pie, which needs rcrt1.o).
 [target.mipsel-unknown-linux-musl]
 rustflags = ["-C", "target-feature=+crt-static", "-C", "link-self-contained=no", "-C", "relocation-model=static"]
