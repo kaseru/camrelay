@@ -70,7 +70,7 @@ Một file chạy duy nhất đặt trong mạng LAN. Nó lấy hình từ đầ
 
 - Giai đoạn 1–6 đã code xong. Đã kiểm trên máy dev với đầu thu giả (`examples/fakenvr.rs`): unit test, `scripts/check_i18n.py`, `scripts/e2e_test.py` (36 mục) và chạy thật trong Chrome (MSE phát hình, desktop + mobile).
 - CI GitHub Actions xanh cả 4 bản, đều liên kết tĩnh và chạy được `--version` qua qemu: x86_64 1,06MB, aarch64 0,95MB, armv7 0,93MB, mipsel (soft-float, nightly-2026-12-01 + build-std) 1,10MB. Bản mipsel lớn hơn mốc ≤ 1MB của giai đoạn 1 vì đã có đủ tính năng; vẫn dưới mốc 3MB.
-- Giai đoạn 7: đã có file systemd, script procd, README. Phần 👤 trên máy thật chưa làm.
+- Giai đoạn 7: `install.sh` cài bằng một lệnh (tải bản đúng loại máy từ GitHub Releases, kiểm SHA-256, tạo dịch vụ systemd hoặc procd, tự khởi động cùng máy). Đã thử trong container Debian 12 (systemd) và OpenWrt 23.05 (procd): cài, kill tự chạy lại, khởi động lại tự chạy, nâng cấp giữ cấu hình, gỡ. Phần 👤 trên máy thật chưa làm.
 - Chưa thử với đầu thu Dahua thật.
 
 Quyết định thêm khi triển khai:

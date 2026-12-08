@@ -23,31 +23,23 @@ phone browser ──HTTPS──> reverse proxy / tunnel ──HTTP──> camrel
 - Each NVR is independent: one that is offline or has a wrong password never slows the others. A wrong NVR password is tried **once** and then blocked until an admin changes it, so the NVR never locks the account.
 - Everything (settings, NVRs, cameras, users) lives in one JSON file written atomically with mode 600, only when an admin changes something. Sessions and logs stay in RAM.
 
-### Install
+### Install (one command)
 
-Download the binary for your platform from the CI artifacts (`x86_64`, `aarch64`, `armv7`, `mipsel`).
-
-**Debian / Ubuntu (systemd)**
+As root, on Debian/Ubuntu (systemd) or OpenWrt (procd), on x86_64, aarch64, armv7 or mipsel. The last number is the port:
 
 ```sh
-sudo install -m 755 camrelay /usr/local/bin/camrelay
-sudo cp packaging/debian/camrelay.service /etc/systemd/system/
-sudo systemctl daemon-reload && sudo systemctl enable --now camrelay
+curl -fsSL https://github.com/kaseru/camrelay/releases/latest/download/install.sh | sh -s -- 8080
+# OpenWrt has wget instead of curl:
+wget -qO- https://github.com/kaseru/camrelay/releases/latest/download/install.sh | sh -s -- 8080
 ```
 
-The service listens on `127.0.0.1:8080` and stores its config in `/etc/camrelay/config.json`. Edit `ExecStart` to change flags.
+The script picks the binary for your CPU, checks its SHA-256, installs it as a service, starts it and enables it on boot (it restarts by itself if it crashes). Settings live in `/etc/camrelay/` (on OpenWrt also added to `/etc/sysupgrade.conf`).
 
-**OpenWrt (e.g. Xiaomi R3)** — run it by hand first; install the service only once you are happy:
-
-```sh
-scp camrelay-mipsel root@192.168.1.1:/tmp/camrelay
-ssh root@192.168.1.1 '/tmp/camrelay --listen 192.168.1.1:8080 --config /tmp/camrelay.json'
-# when it works:
-cp /tmp/camrelay /usr/bin/ && chmod 755 /usr/bin/camrelay
-cp camrelay.init /etc/init.d/camrelay && chmod 755 /etc/init.d/camrelay   # from packaging/openwrt/
-echo /etc/camrelay/ >> /etc/sysupgrade.conf
-/etc/init.d/camrelay enable && /etc/init.d/camrelay start
-```
+- Listens on all addresses on Debian, and only on the LAN IP on OpenWrt. Pass an IP as the second argument to change it: `sh -s -- 8080 127.0.0.1`.
+- Run the same command again to upgrade (settings are kept). Pin a version with `CAMRELAY_VERSION=v0.1.0`.
+- Remove: `sh install.sh uninstall` (add `--purge` to also delete settings).
+- Logs: `journalctl -u camrelay -f` (Debian) or `logread -e camrelay` (OpenWrt).
+- On OpenWrt without HTTPS support: `opkg update && opkg install ca-bundle libustream-mbedtls` first.
 
 ### First run
 
@@ -112,11 +104,22 @@ Binary size: 0.8 MB (macOS x86_64 release). CI fails a build over 3 MB.
 - Các đầu thu độc lập nhau. Sai mật khẩu đầu thu thì server chỉ thử **một lần** rồi dừng tới khi admin sửa, để đầu thu không khoá tài khoản.
 - Cấu hình, đầu thu, camera, người dùng nằm trong một file JSON, ghi an toàn (file tạm rồi đổi tên), quyền 600, chỉ ghi khi admin thay đổi. Phiên đăng nhập và log chỉ ở RAM.
 
-### Cài đặt
+### Cài đặt (một lệnh)
 
-**Debian:** chép file chạy vào `/usr/local/bin/camrelay`, chép `packaging/debian/camrelay.service` vào `/etc/systemd/system/`, rồi `systemctl enable --now camrelay`. Mặc định nghe `127.0.0.1:8080`, cấu hình ở `/etc/camrelay/config.json`.
+Chạy bằng quyền root trên Debian/Ubuntu hoặc OpenWrt. Số cuối cùng là cổng:
 
-**OpenWrt (Xiaomi R3):** chạy tay trước (`/tmp/camrelay --listen 192.168.1.1:8080 --config /tmp/camrelay.json`), ổn rồi mới chép vào `/usr/bin/`, cài `packaging/openwrt/camrelay.init` vào `/etc/init.d/camrelay`, thêm `/etc/camrelay/` vào `/etc/sysupgrade.conf` để giữ khi nâng cấp firmware. Log nằm trong RAM (`logread -e camrelay`), không ghi flash.
+```sh
+curl -fsSL https://github.com/kaseru/camrelay/releases/latest/download/install.sh | sh -s -- 8080
+# OpenWrt (Xiaomi R3) không có curl thì dùng wget:
+wget -qO- https://github.com/kaseru/camrelay/releases/latest/download/install.sh | sh -s -- 8080
+```
+
+Script tự chọn bản đúng loại máy, kiểm mã SHA-256, cài thành dịch vụ, chạy ngay và **tự khởi động cùng máy** (chết thì tự chạy lại). Cấu hình nằm ở `/etc/camrelay/` (trên OpenWrt được giữ khi nâng cấp firmware).
+
+- Debian nghe mọi địa chỉ; OpenWrt chỉ nghe IP LAN của router. Muốn đổi thì thêm IP: `sh -s -- 8080 127.0.0.1`.
+- Chạy lại đúng lệnh trên để nâng cấp (giữ nguyên cấu hình).
+- Gỡ: `sh install.sh uninstall` (thêm `--purge` để xoá luôn cấu hình).
+- Xem log: `journalctl -u camrelay -f` (Debian) hoặc `logread -e camrelay` (OpenWrt).
 
 ### Lần chạy đầu
 
