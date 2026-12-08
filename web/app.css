@@ -196,6 +196,8 @@ input[type="checkbox"] { width: 18px; height: 18px; margin: 0; accent-color: var
   border: 0; background: none; cursor: pointer; text-align: left; border-radius: var(--radius-md);
 }
 .group-head:hover { background: var(--accent); }
+.group-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.group-bar .group-head { flex: 1 1 auto; min-width: 0; width: auto; margin-bottom: 0; }
 .group-head .chev { transition: transform 160ms var(--ease-out); color: var(--muted-foreground); }
 .group.collapsed .chev { transform: rotate(-90deg); }
 .group-name { font-size: 16px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

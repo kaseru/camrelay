@@ -519,6 +519,9 @@ async function gridView() {
   state.observer = observer;
 
   const sections = h('div.groups');
+  const layout = layoutSwitch(sections);
+  // One NVR: no filter, so the layout switch sits on the NVR's own row instead of a row of its own.
+  const single = groups.length === 1;
   const renderGroups = () => {
     stopAllPlayers();
     state.observer = observer;
@@ -550,12 +553,13 @@ async function gridView() {
         },
       }, icon('chevron', 'icon chev'), h('span.group-name', g.name), h('span.group-count', String(g.cameras.length)),
       g.state !== 'online' && g.state !== 'unknown' ? nvrBadge(g.state) : null);
-      sections.append(h('section.group', { class: isCollapsed ? 'collapsed' : '' }, head, grid));
+      sections.append(h('section.group', { class: isCollapsed ? 'collapsed' : '' },
+        single ? h('div.group-bar', head, layout) : head, grid));
     }
   };
 
-  const toolbar = [];
-  if (groups.length > 1) {
+  let toolbar = null;
+  if (!single) {
     const sel = h('select.select', {
       'aria-label': t('grid.filter'),
       onchange: () => {
@@ -565,10 +569,9 @@ async function gridView() {
       },
     }, h('option', { value: 'all' }, t('grid.all_nvrs')), groups.map((g) => h('option', { value: String(g.id) }, g.name)));
     sel.value = filter;
-    toolbar.push(sel);
+    toolbar = h('div.toolbar', sel, layout);
   }
-  toolbar.push(layoutSwitch(sections));
-  main.replaceChildren(...[installCard(), h('div.toolbar', toolbar), sections].filter(Boolean));
+  main.replaceChildren(...[installCard(), toolbar, sections].filter(Boolean));
   renderGroups();
 }
 
