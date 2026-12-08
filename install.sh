@@ -164,7 +164,7 @@ PORT="${1:-8080}"
 case "$PORT" in
 	'' | *[!0-9]*) die "port must be a number, e.g.: sh install.sh 8080" ;;
 esac
-[ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || die "port must be 1-65535"
+if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then die "port must be 1-65535"; fi
 
 IP="${2:-}"
 if [ -z "$IP" ]; then
@@ -215,7 +215,7 @@ fi
 if fetch "$BASE/SHA256SUMS" "$TMP/SHA256SUMS" 2>/dev/null && command -v sha256sum >/dev/null 2>&1; then
 	want=$(grep " camrelay-$ARCH\$" "$TMP/SHA256SUMS" | cut -d' ' -f1)
 	got=$(sha256sum "$TMP/camrelay" | cut -d' ' -f1)
-	[ -n "$want" ] && [ "$want" = "$got" ] || die "checksum mismatch, download corrupted"
+	if [ -z "$want" ] || [ "$want" != "$got" ]; then die "checksum mismatch, download corrupted"; fi
 fi
 chmod 755 "$TMP/camrelay"
 NEW_VERSION=$("$TMP/camrelay" --version 2>/dev/null) || die "downloaded binary does not run on this machine"
