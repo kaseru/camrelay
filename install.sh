@@ -223,6 +223,22 @@ fi
 chmod 755 "$TMP/camrelay"
 NEW_VERSION=$("$TMP/camrelay" --version 2>/dev/null) || die "downloaded binary does not run on this machine"
 
+# Explain why an unprivileged user (the service runs as one) cannot execute the binary.
+diagnose_exec() {
+	say "The service runs as an unprivileged user, and that user cannot run $BIN. Checks:"
+	say "  umask of this shell: $(umask)"
+	p="$BIN"
+	while [ "$p" != / ]; do
+		say "  $(stat -c '%A %U:%G %n' "$p" 2>/dev/null)"
+		p=$(dirname "$p")
+	done
+	if command -v findmnt >/dev/null 2>&1 && findmnt -no OPTIONS -T "$BIN" | grep -qw noexec; then
+		say "  mount $(findmnt -no TARGET -T "$BIN") has 'noexec': programs there cannot run"
+	fi
+	say "Every folder above needs 'x' for others (e.g. drwxr-xr-x), the file needs r-x for others,"
+	say "and the mount must not have 'noexec'."
+}
+
 # ---------------------------------------------------------------- install
 
 UPGRADE=no
@@ -235,6 +251,10 @@ if [ "$INIT" = systemd ]; then write_systemd; else write_procd; fi
 
 sleep 1
 if [ "$INIT" = systemd ]; then
+	if command -v runuser >/dev/null 2>&1 && ! runuser -u nobody -- "$BIN" --version >/dev/null 2>&1; then
+		diagnose_exec
+		die "service cannot start (see the checks above)"
+	fi
 	systemctl is-active --quiet camrelay || die "service did not start; see: journalctl -u camrelay -n 50"
 else
 	pidof camrelay >/dev/null 2>&1 || die "service did not start; see: logread -e camrelay"
