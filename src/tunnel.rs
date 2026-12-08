@@ -180,7 +180,17 @@ pub async fn run(app: Arc<App>) {
         let origin = Origin::http(CamOrigin { app: app.clone() }).with_websocket(CamOrigin { app: app.clone() });
         let stop = app.clone();
         let shutdown = async move { stop.tunnel_changed.notified().await };
-        match EdgeConnector::new(options).run(Tunnel::named(named), origin, shutdown).await {
+        let connector = EdgeConnector::new(options);
+        let result = tokio::select! {
+            r = connector.run(Tunnel::named(named), origin, shutdown) => r,
+            _ = stuck(&app) => {
+                // libcfd doubles its retry delay without a cap: after a long outage (firewall,
+                // no Internet) the next attempt can be hours away. Start over with a fresh counter.
+                log!("tunnel: not connected for {} s, starting over", STUCK_AFTER.as_secs());
+                continue;
+            }
+        };
+        match result {
             Ok(()) => log!("tunnel: restarting with new settings"),
             Err(e) => {
                 // Permanent error (e.g. the tunnel was deleted in the dashboard): retry slowly.
@@ -214,7 +224,24 @@ async fn run_quick(app: Arc<App>) {
     }
 }
 
+const STUCK_AFTER: Duration = Duration::from_secs(90);
+
+/// Resolves once the tunnel has been not-connected for `STUCK_AFTER` in a row.
+async fn stuck(app: &App) {
+    let mut down_since = tokio::time::Instant::now();
+    loop {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        if app.tunnel_state().status == "connected" {
+            down_since = tokio::time::Instant::now();
+        } else if down_since.elapsed() >= STUCK_AFTER {
+            return;
+        }
+    }
+}
+
 fn set_error(app: &App, error: &str) {
+    let error =
+        if error.contains("Failed to get tunnel") || error.contains("Unauthorized") { "rejected" } else { error };
     app.update_tunnel(|t| {
         t.status = "error";
         t.error = error.chars().take(200).collect();

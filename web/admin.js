@@ -571,7 +571,7 @@ function renderRemote(body, rerender) {
       : null,
     tn.status === 'connected' && !tn.hostnames.length ? h('p.muted.small', t('tunnel.no_hostname')) : null,
     tn.status === 'error'
-      ? h('p.tunnel-error', tn.error === 'bad_token' ? t('err.bad_token') : tn.error)
+      ? h('p.tunnel-error', tn.error === 'bad_token' ? t('err.bad_token') : tn.error === 'rejected' ? t('tunnel.err.rejected') : tn.error)
       : null,
     tn.status === 'connecting' && tn.error
       ? h('div.tunnel-retry', h('span.small.muted', t('tunnel.last_error')),
