@@ -2,7 +2,8 @@
 # so std is rebuilt from source with the pinned nightly (see .github/workflows/build.yml).
 [target.mipsel-unknown-linux-musl]
 build-std = true
-# Rust's std asks for -lunwind; the musl-cross toolchain has the same symbols in libgcc_eh.a.
+# The musl-cross toolchain has no libunwind; Rust's static musl link asks for -lunwind.
+# libgcc_eh provides the same unwinder API (only used for backtraces; we build with panic=abort).
 pre-build = [
-    "d=$(dirname $(mipsel-linux-muslsf-gcc -print-file-name=libgcc_eh.a)) && ln -sf libgcc_eh.a $d/libunwind.a && ls -l $d/libunwind.a",
+    "f=$(find / -name libgcc_eh.a -path '*mipsel*' 2>/dev/null | head -n1) && test -n \"$f\" && ln -sf \"$f\" \"$(dirname \"$f\")/libunwind.a\"",
 ]
