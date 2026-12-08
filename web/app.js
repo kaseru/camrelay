@@ -1,0 +1,627 @@
+// camrelay web app: login, camera grid, full-screen view, account. Admin pages live in admin.js.
+import { Player, canPlay, isOldIphone } from './player.js';
+
+// ------------------------------------------------------------------ helpers
+
+export const $ = (sel, root = document) => root.querySelector(sel);
+
+const SVG = {
+  camera: '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/>',
+  settings: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  chevron: '<path d="m6 9 6 6 6-6"/>',
+  back: '<path d="m15 18-6-6 6-6"/>',
+  expand: '<path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="M21 3l-7 7"/><path d="M3 21l7-7"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  plus: '<path d="M12 5v14"/><path d="M5 12h14"/>',
+  server: '<rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01"/><path d="M6 17h.01"/>',
+  activity: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
+  key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>',
+  up: '<path d="m18 15-6-6-6 6"/>',
+  down: '<path d="m6 9 6 6 6-6"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+  trash: '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+  plug: '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  wifioff: '<path d="M12 20h.01"/><path d="M8.5 16.43a5 5 0 0 1 7 0"/><path d="M2 2l20 20"/><path d="M5 12.86a10 10 0 0 1 5.17-2.69"/><path d="M19 12.86a10 10 0 0 0-2-1.43"/><path d="M2 8.82a15 15 0 0 1 4.17-2.65"/><path d="M10.66 5c4.01-.36 8.14.9 11.34 3.76"/>',
+};
+
+export function icon(name, cls = 'icon') {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', '0 0 24 24');
+  s.setAttribute('class', cls);
+  s.setAttribute('aria-hidden', 'true');
+  s.innerHTML = SVG[name] || '';
+  return s;
+}
+
+// h('div.class#id', {attr}, children...) — text children are always text nodes (no HTML injection).
+export function h(spec, attrs, ...kids) {
+  const m = spec.match(/^([a-z0-9]+)?((?:[.#][\w-]+)*)$/i);
+  const el = document.createElement(m[1] || 'div');
+  for (const part of (m[2] || '').match(/[.#][\w-]+/g) || []) {
+    if (part[0] === '.') el.classList.add(part.slice(1));
+    else el.id = part.slice(1);
+  }
+  if (attrs && (typeof attrs !== 'object' || attrs instanceof Node || Array.isArray(attrs))) {
+    kids.unshift(attrs);
+    attrs = null;
+  }
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className += ' ' + v;
+    else if (k in el && typeof v !== 'string') el[k] = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  const add = (c) => {
+    if (c == null || c === false) return;
+    if (Array.isArray(c)) c.forEach(add);
+    else el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  };
+  kids.forEach(add);
+  return el;
+}
+
+// ------------------------------------------------------------------ i18n
+
+const dicts = {};
+export let lang = 'en';
+
+export function t(key, vars) {
+  let s = (dicts[lang] && dicts[lang][key]) ?? (dicts.en && dicts.en[key]) ?? key;
+  if (vars) s = s.replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? ''));
+  return s;
+}
+
+async function loadLang(l) {
+  if (!dicts[l]) dicts[l] = await (await fetch(`/i18n/${l}.json`)).json();
+  if (l !== 'en' && !dicts.en) dicts.en = await (await fetch('/i18n/en.json')).json();
+  lang = l;
+  document.documentElement.lang = l;
+}
+
+export function errText(code) {
+  const k = `err.${code}`;
+  const s = t(k);
+  return s === k ? t('err.generic') : s;
+}
+
+// ------------------------------------------------------------------ API
+
+export class ApiError extends Error {
+  constructor(code, status) {
+    super(code);
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export async function api(path, body) {
+  const opts = body === undefined
+    ? { credentials: 'same-origin' }
+    : {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'camrelay' },
+        body: JSON.stringify(body),
+      };
+  let r;
+  try {
+    r = await fetch(path, opts);
+  } catch (_) {
+    throw new ApiError('network', 0);
+  }
+  let data = {};
+  try { data = await r.json(); } catch (_) { /* empty body */ }
+  if (r.status === 401 && path !== '/api/login' && path !== '/api/me') {
+    state.me = null;
+    route();
+    throw new ApiError('unauthorized', 401);
+  }
+  if (!r.ok) throw new ApiError(data.error || 'generic', r.status);
+  return data;
+}
+
+// ------------------------------------------------------------------ shared UI
+
+export const state = { me: null, info: null, players: [] };
+
+const app = () => $('#app');
+
+export function toast(msg, kind = 'ok') {
+  const box = $('#toasts');
+  const el = h('div.toast', { role: 'status', class: kind === 'error' ? 'toast-error' : '' }, msg);
+  box.append(el);
+  setTimeout(() => el.remove(), kind === 'error' ? 6000 : 2500);
+}
+
+export function field(label, input, hint) {
+  return h('label.field', h('span.field-label', label), input, hint ? h('span.field-hint', hint) : null);
+}
+
+export function button(text, opts = {}) {
+  const b = h('button.btn', {
+    type: opts.type || 'button',
+    class: `btn-${opts.variant || 'outline'}${opts.size ? ' btn-' + opts.size : ''}`,
+    onclick: opts.onclick,
+    title: opts.title,
+    'aria-label': opts.label,
+    disabled: opts.disabled,
+  }, opts.icon ? icon(opts.icon) : null, text ? h('span', text) : null);
+  return b;
+}
+
+export function setBusy(btn, busy, busyText) {
+  btn.disabled = busy;
+  const span = btn.querySelector('span');
+  if (span) {
+    if (busy) {
+      btn.dataset.text = span.textContent;
+      span.textContent = busyText;
+    } else if (btn.dataset.text) span.textContent = btn.dataset.text;
+  }
+}
+
+// Modal dialog. content(el) builds the body; returns {close}.
+export function dialog({ title, description, body, footer, size = 'md', onclose }) {
+  const prev = document.activeElement;
+  const close = () => {
+    back.remove();
+    document.removeEventListener('keydown', onKey);
+    if (onclose) onclose();
+    if (prev && prev.focus) prev.focus();
+  };
+  const onKey = (e) => {
+    if (e.key === 'Escape') close();
+  };
+  const box = h('div.dialog', { role: 'dialog', 'aria-modal': 'true', 'aria-label': title, class: `dialog-${size}` },
+    h('div.dialog-head',
+      h('div.dialog-titles', h('h2.dialog-title', title), description ? h('p.dialog-desc', description) : null),
+      button('', { icon: 'x', variant: 'ghost', size: 'icon', label: t('common.close'), onclick: () => close() })),
+    h('div.dialog-body', body),
+    footer ? h('div.dialog-foot', footer) : null);
+  const back = h('div.backdrop', { onmousedown: (e) => { if (e.target === back) close(); } }, box);
+  document.body.append(back);
+  document.addEventListener('keydown', onKey);
+  const first = box.querySelector('.dialog-body input, .dialog-body select, .dialog-body button');
+  if (first) first.focus();
+  return { close, box };
+}
+
+export function confirmDialog({ title, description, confirm, danger = true }) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      d.close();
+      resolve(v);
+    };
+    const d = dialog({
+      title,
+      description,
+      size: 'sm',
+      body: null,
+      footer: [
+        button(t('common.cancel'), { onclick: () => finish(false) }),
+        button(confirm, { variant: danger ? 'danger' : 'primary', onclick: () => finish(true) }),
+      ],
+      onclose: () => { if (!done) { done = true; resolve(false); } },
+    });
+  });
+}
+
+export function badge(text, kind = 'neutral', dot = false) {
+  return h('span.badge', { class: `badge-${kind}` }, dot ? h('span.dot') : null, text);
+}
+
+export const NVR_STATE_KIND = { online: 'success', auth: 'danger', unreachable: 'warning', disabled: 'neutral', unknown: 'neutral' };
+
+export function nvrBadge(s) {
+  return badge(t(`nvr.state.${s}`), NVR_STATE_KIND[s] || 'neutral', true);
+}
+
+function langSwitch(onChange) {
+  const wrap = h('div.segmented', { role: 'group', 'aria-label': t('account.language') });
+  for (const [code, name] of [['vi', 'Tiếng Việt'], ['en', 'English']]) {
+    wrap.append(h('button', {
+      type: 'button',
+      class: code === lang ? 'on' : '',
+      'aria-pressed': code === lang ? 'true' : 'false',
+      onclick: () => onChange(code),
+    }, name));
+  }
+  return wrap;
+}
+
+async function changeLang(code) {
+  await loadLang(code);
+  if (state.me) {
+    api('/api/me/lang', { lang: code }).catch(() => {});
+    state.me.lang = code;
+  } else {
+    localStorage.setItem('lang', code);
+  }
+  route();
+}
+
+export function header(title, { backTo, actions = [] } = {}) {
+  return h('header.topbar',
+    h('div.topbar-left',
+      backTo
+        ? h('a.btn.btn-ghost.btn-icon', { href: backTo, 'aria-label': t('common.back') }, icon('back'))
+        : h('span.brand-mark', icon('camera')),
+      h('h1.topbar-title', title)),
+    h('div.topbar-right', actions));
+}
+
+// ------------------------------------------------------------------ auth screens
+
+function authCard(title, desc, form) {
+  return h('main.auth',
+    h('div.auth-top', langSwitch(changeLang)),
+    h('div.auth-card',
+      h('div.auth-brand', h('span.brand-mark', icon('camera')), h('span.brand-name', 'camrelay')),
+      h('h1.auth-title', title),
+      desc ? h('p.muted', desc) : null,
+      form));
+}
+
+function loginView() {
+  const user = h('input', { name: 'username', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', required: true });
+  const pass = h('input', { name: 'password', type: 'password', autocomplete: 'current-password', required: true });
+  const alert = h('div.alert', { role: 'alert', hidden: true });
+  const submit = button(t('login.submit'), { type: 'submit', variant: 'primary', size: 'lg' });
+  const form = h('form.form', {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      alert.hidden = true;
+      setBusy(submit, true, t('login.busy'));
+      try {
+        const r = await api('/api/login', { username: user.value.trim(), password: pass.value });
+        state.me = r.user;
+        if (r.user.lang && r.user.lang !== lang) await loadLang(r.user.lang);
+        else if (!r.user.lang) api('/api/me/lang', { lang }).catch(() => {});
+        location.hash = '#/';
+        route();
+      } catch (err) {
+        alert.textContent = errText(err.code);
+        alert.hidden = false;
+        pass.value = '';
+        pass.focus();
+      } finally {
+        setBusy(submit, false);
+      }
+    },
+  }, alert, field(t('login.username'), user), field(t('login.password'), pass), submit);
+  app().replaceChildren(authCard(t('login.title'), null, form));
+  user.focus();
+}
+
+function setupView() {
+  if (!state.info.setup_allowed) {
+    app().replaceChildren(authCard(t('setup.title'), null,
+      h('div.alert.alert-warning', { role: 'alert' }, icon('alert'), h('span', t('setup.local_only')))));
+    return;
+  }
+  const user = h('input', { name: 'username', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', required: true, value: 'admin' });
+  const pass = h('input', { name: 'password', type: 'password', autocomplete: 'new-password', required: true, minlength: 6 });
+  const pass2 = h('input', { name: 'password2', type: 'password', autocomplete: 'new-password', required: true, minlength: 6 });
+  const alert = h('div.alert', { role: 'alert', hidden: true });
+  const submit = button(t('setup.submit'), { type: 'submit', variant: 'primary', size: 'lg' });
+  const form = h('form.form', {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      alert.hidden = true;
+      if (pass.value !== pass2.value) {
+        alert.textContent = t('err.password_mismatch');
+        alert.hidden = false;
+        return;
+      }
+      setBusy(submit, true, t('common.saving'));
+      try {
+        await api('/api/setup', { username: user.value.trim(), password: pass.value, lang });
+        await boot();
+        location.hash = '#/admin/nvrs';
+      } catch (err) {
+        alert.textContent = errText(err.code);
+        alert.hidden = false;
+      } finally {
+        setBusy(submit, false);
+      }
+    },
+  }, alert,
+  field(t('setup.username'), user),
+  field(t('setup.password'), pass, t('setup.password_hint')),
+  field(t('setup.password2'), pass2),
+  submit);
+  app().replaceChildren(authCard(t('setup.title'), t('setup.desc'), form));
+  pass.focus();
+}
+
+// ------------------------------------------------------------------ account sheet
+
+function accountSheet() {
+  const me = state.me;
+  const d = dialog({
+    title: me.username,
+    description: t(`role.${me.role}`),
+    size: 'sm',
+    body: h('div.stack',
+      h('div.field', h('span.field-label', t('account.language')), langSwitch(async (c) => { d.close(); await changeLang(c); })),
+      h('div.stack-tight',
+        button(t('account.change_password'), { icon: 'key', onclick: () => { d.close(); passwordDialog(); } }),
+        button(t('account.logout'), {
+          icon: 'logout',
+          onclick: async () => {
+            await api('/api/logout', {}).catch(() => {});
+            state.me = null;
+            d.close();
+            location.hash = '#/';
+            route();
+          },
+        }))),
+  });
+}
+
+function passwordDialog() {
+  const old = h('input', { type: 'password', autocomplete: 'current-password' });
+  const nw = h('input', { type: 'password', autocomplete: 'new-password', minlength: 6 });
+  const alert = h('div.alert', { role: 'alert', hidden: true });
+  const save = button(t('account.save_password'), { variant: 'primary', type: 'submit', onclick: null });
+  const form = h('form.form', {
+    id: 'pwform',
+    onsubmit: async (e) => {
+      e.preventDefault();
+      setBusy(save, true, t('common.saving'));
+      try {
+        await api('/api/me/password', { old: old.value, new: nw.value });
+        d.close();
+        toast(t('account.password_changed'));
+      } catch (err) {
+        alert.textContent = errText(err.code);
+        alert.hidden = false;
+      } finally {
+        setBusy(save, false);
+      }
+    },
+  }, alert, field(t('account.old_password'), old), field(t('account.new_password'), nw, t('setup.password_hint')));
+  save.setAttribute('form', 'pwform');
+  const d = dialog({
+    title: t('account.change_password'),
+    description: t('account.change_password_desc'),
+    body: form,
+    footer: [button(t('common.cancel'), { onclick: () => d.close() }), save],
+  });
+}
+
+// ------------------------------------------------------------------ players
+
+const STATE_TEXT = {
+  connecting: 'st.connecting', retrying: 'st.retrying', busy: 'st.busy', auth: 'st.auth', disabled: 'st.disabled',
+  codec: 'st.codec', unsupported: 'st.unsupported', forbidden: 'st.forbidden', notfound: 'st.notfound', gone: 'st.notfound',
+  stopped: null, live: null, reconfig: 'st.connecting', kicked: 'st.kicked', unauthorized: 'st.kicked',
+};
+
+function stopAllPlayers() {
+  for (const p of state.players) p.stop();
+  state.players = [];
+  if (state.observer) state.observer.disconnect();
+  state.observer = null;
+}
+
+function makePlayer(video, camId, overlay) {
+  const p = new Player(video, camId, (s) => {
+    const key = STATE_TEXT[s];
+    overlay.hidden = !key && s !== 'connecting';
+    overlay.dataset.kind = ['auth', 'codec', 'unsupported', 'forbidden', 'notfound', 'gone'].includes(s) ? 'error'
+      : s === 'retrying' || s === 'busy' ? 'warn' : 'info';
+    overlay.querySelector('.ov-text').textContent = key ? t(key) : '';
+    if (s === 'kicked' || s === 'unauthorized') {
+      state.me = null;
+      route();
+    }
+  });
+  state.players.push(p);
+  return p;
+}
+
+function overlayEl() {
+  return h('div.overlay', { role: 'status', 'aria-live': 'polite' }, h('span.ov-spin'), h('span.ov-text', t('st.connecting')));
+}
+
+// Pause everything when the phone locks / the app goes to background; resume on return.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    for (const p of state.players) {
+      if (p.running) {
+        p.wasRunning = true;
+        p.stop();
+      }
+    }
+  } else {
+    for (const p of state.players) {
+      if (p.wasRunning && (!p.el || p.visible)) p.start();
+      p.wasRunning = false;
+    }
+  }
+});
+
+// ------------------------------------------------------------------ grid
+
+async function gridView() {
+  const filterKey = 'nvrFilter';
+  const collapsedKey = 'collapsed';
+  const collapsed = new Set(JSON.parse(localStorage.getItem(collapsedKey) || '[]'));
+  const actions = [];
+  if (state.me.role === 'admin') {
+    actions.push(h('a.btn.btn-ghost.btn-icon', { href: '#/admin/nvrs', title: t('nav.admin'), 'aria-label': t('nav.admin') }, icon('settings')));
+  }
+  actions.push(button('', { icon: 'user', variant: 'ghost', size: 'icon', label: t('nav.account'), title: t('nav.account'), onclick: accountSheet }));
+  const main = h('main.page', { 'aria-busy': 'true' }, h('div.grid', [1, 2, 3].map(() => h('div.tile.skeleton'))));
+  app().replaceChildren(header(t('grid.title'), { actions }), main);
+
+  if (!canPlay()) {
+    main.before(h('div.banner', { role: 'alert' }, icon('alert'), h('span', t(isOldIphone() ? 'grid.old_ios' : 'grid.no_mse'))));
+  }
+
+  let data;
+  try {
+    data = await api('/api/cameras');
+  } catch (err) {
+    main.setAttribute('aria-busy', 'false');
+    main.replaceChildren(h('div.empty', { role: 'alert' },
+      h('div.empty-icon', icon('wifioff')), h('h2', t('grid.load_failed')), h('p.muted', errText(err.code)),
+      button(t('common.retry'), { variant: 'primary', onclick: () => route() })));
+    return;
+  }
+  main.setAttribute('aria-busy', 'false');
+  const groups = data.groups;
+  if (!groups.length) {
+    const admin = state.me.role === 'admin';
+    main.replaceChildren(h('div.empty', { role: 'status' },
+      h('div.empty-icon', icon('camera')),
+      h('h2', t('grid.empty_title')),
+      h('p.muted', t(admin ? 'grid.empty_admin' : 'grid.empty_viewer')),
+      admin ? h('a.btn.btn-primary', { href: '#/admin/nvrs' }, icon('plus'), h('span', t('grid.add_nvr'))) : null));
+    return;
+  }
+
+  let filter = localStorage.getItem(filterKey) || 'all';
+  if (filter !== 'all' && !groups.some((g) => String(g.id) === filter)) filter = 'all';
+
+  const observer = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      const p = e.target.player;
+      p.visible = e.isIntersecting;
+      clearTimeout(p.hideTimer);
+      if (e.isIntersecting) {
+        if (!document.hidden) p.start();
+      } else {
+        // Off screen: stop soon so we stay under the server's stream limit.
+        p.hideTimer = setTimeout(() => p.stop(), 1500);
+      }
+    }
+  }, { threshold: 0.2 });
+  state.observer = observer;
+
+  const sections = h('div.groups');
+  const renderGroups = () => {
+    stopAllPlayers();
+    state.observer = observer;
+    sections.replaceChildren();
+    for (const g of groups) {
+      if (filter !== 'all' && String(g.id) !== filter) continue;
+      const isCollapsed = collapsed.has(g.id);
+      const grid = h('div.grid', { hidden: isCollapsed });
+      for (const c of g.cameras) {
+        const video = h('video', { muted: true, playsInline: true, autoplay: true });
+        const ov = overlayEl();
+        const tile = h('a.tile', { href: `#/cam/${c.id}`, 'aria-label': c.name },
+          video, ov,
+          h('div.tile-label', h('span.tile-name', c.name), c.codec === 'h265' ? badge('H.265', 'warning') : null));
+        const p = makePlayer(video, c.id, ov);
+        p.el = tile;
+        tile.player = p;
+        grid.append(tile);
+        if (!isCollapsed) observer.observe(tile);
+      }
+      const head = h('button.group-head', {
+        type: 'button',
+        'aria-expanded': isCollapsed ? 'false' : 'true',
+        onclick: () => {
+          if (collapsed.has(g.id)) collapsed.delete(g.id);
+          else collapsed.add(g.id);
+          localStorage.setItem(collapsedKey, JSON.stringify([...collapsed]));
+          renderGroups();
+        },
+      }, icon('chevron', 'icon chev'), h('span.group-name', g.name), h('span.group-count', String(g.cameras.length)),
+      g.state !== 'online' && g.state !== 'unknown' ? nvrBadge(g.state) : null);
+      sections.append(h('section.group', { class: isCollapsed ? 'collapsed' : '' }, head, grid));
+    }
+  };
+
+  const toolbar = [];
+  if (groups.length > 1) {
+    const sel = h('select.select', {
+      'aria-label': t('grid.filter'),
+      onchange: () => {
+        filter = sel.value;
+        localStorage.setItem(filterKey, filter);
+        renderGroups();
+      },
+    }, h('option', { value: 'all' }, t('grid.all_nvrs')), groups.map((g) => h('option', { value: String(g.id) }, g.name)));
+    sel.value = filter;
+    toolbar.push(h('div.toolbar', sel));
+  }
+  main.replaceChildren(...toolbar, sections);
+  renderGroups();
+}
+
+// ------------------------------------------------------------------ full screen camera
+
+async function camView(id) {
+  let name = '';
+  try {
+    const data = await api('/api/cameras');
+    for (const g of data.groups) for (const c of g.cameras) if (String(c.id) === id) name = c.name;
+  } catch (_) { /* name is cosmetic */ }
+  const video = h('video', { muted: true, playsInline: true, autoplay: true });
+  const ov = overlayEl();
+  const stage = h('div.stage', video, ov);
+  const fsBtn = button('', {
+    icon: 'expand', variant: 'ghost', size: 'icon', label: t('cam.fullscreen'), title: t('cam.fullscreen'),
+    onclick: async () => {
+      try {
+        if (stage.requestFullscreen) await stage.requestFullscreen();
+        else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen(); // iPhone
+        if (screen.orientation && screen.orientation.lock) await screen.orientation.lock('landscape').catch(() => {});
+      } catch (_) { /* not allowed */ }
+    },
+  });
+  app().replaceChildren(h('div.camview', header(name || t('cam.title'), { backTo: '#/', actions: [fsBtn] }), stage));
+  const p = makePlayer(video, id, ov);
+  p.start();
+}
+
+// ------------------------------------------------------------------ router
+
+export async function route() {
+  stopAllPlayers();
+  document.querySelectorAll('.backdrop').forEach((b) => b.remove());
+  if (!state.me) {
+    if (state.info && state.info.setup) return setupView();
+    return loginView();
+  }
+  const hash = location.hash || '#/';
+  const cam = hash.match(/^#\/cam\/(\d+)$/);
+  if (cam) return camView(cam[1]);
+  if (hash.startsWith('#/admin')) {
+    if (state.me.role !== 'admin') {
+      location.hash = '#/';
+      return;
+    }
+    const mod = await import('./admin.js');
+    return mod.adminView(hash.split('/')[2] || 'nvrs');
+  }
+  return gridView();
+}
+
+async function boot() {
+  const info = await api('/api/me');
+  state.info = info;
+  state.me = info.user;
+  const preferred = (info.user && info.user.lang) || localStorage.getItem('lang') || info.lang || 'en';
+  await loadLang(['en', 'vi'].includes(preferred) ? preferred : 'en');
+  route();
+}
+
+window.addEventListener('hashchange', () => route());
+// Shown before any dictionary could be loaded, so it carries both languages. i18n-ok
+boot().catch(() => {
+  app().replaceChildren(h('div.empty', h('h2', 'camrelay'), h('p.muted', 'Cannot reach the server. / Không kết nối được máy chủ.'), // i18n-ok
+    button('Retry / Thử lại', { variant: 'primary', onclick: () => location.reload() }))); // i18n-ok
+});

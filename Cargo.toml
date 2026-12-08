@@ -1,0 +1,22 @@
+[package]
+name = "camrelay"
+version = "0.1.0"
+edition = "2024"
+description = "Ultra-light relay from Dahua NVRs to phone browsers"
+license = "MIT"
+
+[dependencies]
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
+getrandom = "0.4.4"
+md5 = "0.8.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1_smol = "1.0.1"
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "io-util", "sync", "macros", "signal", "fs"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,245 @@
+// Live fMP4-over-WebSocket player using Media Source Extensions
+// (ManagedMediaSource on iPhone, iOS 17.1+).
+
+const MS = window.ManagedMediaSource || window.MediaSource;
+const MAX_LAG = 2.0; // seconds behind live edge before jumping forward
+const KEEP_BEHIND = 10; // seconds of played video kept in the buffer
+
+export function canPlay() {
+  return !!MS;
+}
+
+export function isOldIphone() {
+  return /iP(hone|ad|od)/.test(navigator.userAgent) && !MS;
+}
+
+// Statuses after which reconnecting makes no sense until something changes.
+const TERMINAL = new Set(['auth', 'disabled', 'forbidden', 'notfound', 'gone', 'codec', 'unsupported']);
+
+export class Player {
+  constructor(video, camId, onState) {
+    this.video = video;
+    this.camId = camId;
+    this.onState = onState;
+    this.ws = null;
+    this.running = false;
+    this.retry = 0;
+    this.timer = null;
+    video.muted = true;
+    video.playsInline = true;
+    video.autoplay = true;
+    video.disableRemotePlayback = true; // required for ManagedMediaSource
+    video.setAttribute('playsinline', '');
+    video.setAttribute('muted', '');
+  }
+
+  setState(s) {
+    if (this.state === s) return;
+    this.state = s;
+    this.onState(s);
+  }
+
+  start() {
+    if (this.running) return;
+    this.running = true;
+    this.retry = 0;
+    this.connect();
+  }
+
+  stop() {
+    this.running = false;
+    clearTimeout(this.timer);
+    clearInterval(this.watch);
+    this.closeWs();
+    this.resetMedia();
+    this.setState('stopped');
+  }
+
+  closeWs() {
+    if (this.ws) {
+      this.ws.onclose = this.ws.onmessage = this.ws.onerror = null;
+      try { this.ws.close(); } catch (_) { /* already closed */ }
+      this.ws = null;
+    }
+  }
+
+  resetMedia() {
+    this.queue = [];
+    this.sb = null;
+    this.codec = null;
+    if (this.ms) {
+      this.ms = null;
+      this.video.removeAttribute('src');
+      try { this.video.srcObject = null; } catch (_) { /* not supported */ }
+      this.video.load();
+    }
+    if (this.url) {
+      URL.revokeObjectURL(this.url);
+      this.url = null;
+    }
+  }
+
+  connect() {
+    if (!this.running) return;
+    if (!MS) {
+      this.setState('unsupported');
+      return;
+    }
+    this.setState(this.retry ? 'retrying' : 'connecting');
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${proto}//${location.host}/ws/cam/${this.camId}`);
+    ws.binaryType = 'arraybuffer';
+    this.ws = ws;
+    this.lastData = Date.now();
+    this.serverStatus = null;
+    ws.onmessage = (e) => this.onMessage(e.data);
+    ws.onclose = () => this.onClose();
+    ws.onerror = () => {};
+    clearInterval(this.watch);
+    // Stall watchdog: no video for 10 s while we think we are live -> reconnect.
+    this.watch = setInterval(() => {
+      if (this.state === 'live' && Date.now() - this.lastData > 10000) {
+        this.closeWs();
+        this.onClose();
+      }
+    }, 2000);
+  }
+
+  onClose() {
+    this.ws = null;
+    if (!this.running) return;
+    const s = this.serverStatus;
+    if (s === 'unauthorized' || s === 'kicked') {
+      this.running = false;
+      this.setState(s);
+      return;
+    }
+    if (TERMINAL.has(s)) {
+      this.running = false;
+      this.setState(s);
+      return;
+    }
+    this.resetMedia();
+    let delay;
+    if (s === 'busy') {
+      this.setState('busy');
+      delay = 10000;
+    } else if (s === 'reconfig' || s === 'stopped') {
+      delay = 300;
+    } else {
+      this.retry++;
+      this.setState('retrying');
+      delay = Math.min(15000, 1000 * 2 ** Math.min(this.retry - 1, 4));
+    }
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.connect(), delay);
+  }
+
+  onMessage(data) {
+    if (typeof data === 'string') {
+      let m;
+      try { m = JSON.parse(data); } catch (_) { return; }
+      if (m.t === 'status') {
+        this.serverStatus = m.s;
+        if (m.s === 'retrying') this.setState('retrying');
+        else if (m.s === 'connecting' && this.state !== 'live') this.setState('connecting');
+      } else if (m.t === 'codec') {
+        this.setupMedia(m.codec);
+      }
+      return;
+    }
+    this.lastData = Date.now();
+    if (!this.ms) return;
+    this.queue.push(data);
+    this.pump();
+  }
+
+  setupMedia(codec) {
+    const type = `video/mp4; codecs="${codec}"`;
+    if (!MS.isTypeSupported(type)) {
+      this.serverStatus = 'unsupported';
+      this.closeWs();
+      this.onClose();
+      return;
+    }
+    if (this.ms && this.codec === codec) return; // same codec: the new init segment just follows
+    this.resetMedia();
+    this.codec = codec;
+    this.queue = [];
+    const ms = new MS();
+    this.ms = ms;
+    if (window.ManagedMediaSource && ms instanceof window.ManagedMediaSource) {
+      this.video.srcObject = ms;
+    } else {
+      this.url = URL.createObjectURL(ms);
+      this.video.src = this.url;
+    }
+    ms.addEventListener('sourceopen', () => {
+      if (this.ms !== ms) return;
+      try {
+        this.sb = ms.addSourceBuffer(type);
+        this.sb.mode = 'segments';
+        this.sb.addEventListener('updateend', () => this.afterAppend());
+        this.pump();
+      } catch (_) {
+        this.serverStatus = 'unsupported';
+        this.closeWs();
+        this.onClose();
+      }
+    }, { once: true });
+  }
+
+  pump() {
+    const sb = this.sb;
+    if (!sb || sb.updating || !this.queue.length) return;
+    // A queue this long means the device cannot keep up: reconnect, the server restarts at a keyframe.
+    if (this.queue.length > 90) {
+      this.closeWs();
+      this.onClose();
+      return;
+    }
+    const chunk = this.queue.shift();
+    try {
+      sb.appendBuffer(chunk);
+    } catch (e) {
+      if (e.name === 'QuotaExceededError') this.trim(true);
+      else {
+        this.closeWs();
+        this.onClose();
+      }
+    }
+  }
+
+  afterAppend() {
+    const v = this.video;
+    const b = this.sb && this.sb.buffered;
+    if (b && b.length) {
+      const end = b.end(b.length - 1);
+      const start = b.start(0);
+      if (v.currentTime < start || end - v.currentTime > MAX_LAG) {
+        v.currentTime = Math.max(start, end - 0.3);
+      }
+      if (v.paused) v.play().catch(() => {});
+      if (this.state !== 'live' && end > start) this.setState('live');
+      this.retry = 0;
+    }
+    if (!this.trim(false)) this.pump();
+  }
+
+  // Remove played video so the buffer does not grow forever. Returns true if a remove started.
+  trim(force) {
+    const sb = this.sb;
+    if (!sb || sb.updating || !sb.buffered.length) return false;
+    const start = sb.buffered.start(0);
+    const cut = this.video.currentTime - (force ? 2 : KEEP_BEHIND);
+    if (cut - start > (force ? 0.5 : 10)) {
+      try {
+        sb.remove(start, cut);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+    return false;
+  }
+}

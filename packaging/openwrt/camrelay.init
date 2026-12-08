@@ -1,0 +1,29 @@
+#!/bin/sh /etc/rc.common
+# procd service for OpenWrt. Install:
+#   cp camrelay /usr/bin/ && chmod 755 /usr/bin/camrelay
+#   cp camrelay.init /etc/init.d/camrelay && chmod 755 /etc/init.d/camrelay
+#   grep -qx /etc/camrelay/ /etc/sysupgrade.conf || echo /etc/camrelay/ >> /etc/sysupgrade.conf
+#   /etc/init.d/camrelay enable && /etc/init.d/camrelay start
+# Logs go to the RAM log (logread -e camrelay), never to flash.
+
+START=99
+STOP=10
+USE_PROCD=1
+
+PROG=/usr/bin/camrelay
+# Address the reverse proxy / tunnel connects to. Use the router's LAN IP, not 0.0.0.0, so the WAN never sees it.
+LISTEN="192.168.1.1:8080"
+# Comma-separated IPs of the reverse proxy allowed to set X-Forwarded-For (empty = none).
+TRUST_PROXY=""
+
+start_service() {
+	mkdir -p /etc/camrelay
+	chmod 700 /etc/camrelay
+	procd_open_instance
+	procd_set_param command "$PROG" --listen "$LISTEN" --config /etc/camrelay/config.json
+	[ -n "$TRUST_PROXY" ] && procd_append_param command --trust-proxy "$TRUST_PROXY"
+	# restart forever, 5 s apart
+	procd_set_param respawn 3600 5 0
+	procd_set_param stderr 1
+	procd_close_instance
+}

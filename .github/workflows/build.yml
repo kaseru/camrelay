@@ -1,0 +1,71 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  # Pinned nightly for the tier-3 mipsel target. Only bump it when CI stays green.
+  MIPSEL_NIGHTLY: nightly-2026-12-01
+  CROSS_VERSION: v0.2.5
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain
+      - run: cargo test --release
+      - run: python3 scripts/check_i18n.py
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: cargo build --release && cargo build --release --example fakenvr
+      - run: python3 scripts/e2e_test.py
+
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            file_arch: x86-64
+            qemu: ""
+          - target: aarch64-unknown-linux-musl
+            file_arch: ARM aarch64
+            qemu: qemu-aarch64-static
+          - target: armv7-unknown-linux-musleabihf
+            file_arch: ARM, EABI5
+            qemu: qemu-arm-static
+          - target: mipsel-unknown-linux-musl
+            file_arch: MIPS, MIPS32
+            qemu: qemu-mipsel-static
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cross
+        run: |
+          curl -sSfL "https://github.com/cross-rs/cross/releases/download/${CROSS_VERSION}/cross-x86_64-unknown-linux-musl.tar.gz" | tar xz -C ~/.cargo/bin
+          sudo apt-get update && sudo apt-get install -y qemu-user-static file
+      - name: Build (stable)
+        if: matrix.target != 'mipsel-unknown-linux-musl'
+        run: |
+          rustup target add ${{ matrix.target }}
+          cross build --release --target ${{ matrix.target }}
+      - name: Build (pinned nightly + build-std, soft-float MIPS32)
+        if: matrix.target == 'mipsel-unknown-linux-musl'
+        run: |
+          rustup toolchain install "$MIPSEL_NIGHTLY" --profile minimal --component rust-src
+          cross +"$MIPSEL_NIGHTLY" build --release --target ${{ matrix.target }}
+      - name: Check binary
+        run: |
+          BIN=target/${{ matrix.target }}/release/camrelay
+          file "$BIN" | tee file.txt
+          grep -q "${{ matrix.file_arch }}" file.txt
+          grep -qE "statically linked|static-pie linked" file.txt
+          SIZE=$(stat -c %s "$BIN"); echo "size: $SIZE bytes"
+          test "$SIZE" -le 3145728   # plan: binary <= 3 MB
+          if [ -n "${{ matrix.qemu }}" ]; then ${{ matrix.qemu }} "$BIN" --version; else "$BIN" --version; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: camrelay-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/camrelay

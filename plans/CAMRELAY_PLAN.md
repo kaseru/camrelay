@@ -66,6 +66,18 @@ Một file chạy duy nhất đặt trong mạng LAN. Nó lấy hình từ đầ
 | Băng thông | VPN có mã hoá (WireGuard) chỉ đạt khoảng 4 Mbps | Chuyển tiếp không mã hoá nhẹ hơn nhiều. Nhưng nếu người xem vào qua VPN chạy trên chính router thì vẫn kẹt ở 4 Mbps: đủ vài luồng phụ, không đủ luồng chính |
 | Đưa ra Internet | cloudflared (Go) RSS khoảng 30MB trở lên | Không chạy cloudflared trên R3. Dùng port forward tới reverse proxy, hoặc chạy tunnel trên một máy khác trong LAN |
 
+## Trạng thái (8/12/2026)
+
+- Giai đoạn 1–6 đã code xong. Đã kiểm trên máy dev với đầu thu giả (`examples/fakenvr.rs`): unit test, `scripts/check_i18n.py`, `scripts/e2e_test.py` (36 mục) và chạy thật trong Chrome (MSE phát hình, desktop + mobile).
+- mipsel/aarch64/armv7/x86_64 musl: `cargo check` qua cả 4 nền (mipsel với nightly-2026-12-01 + build-std). CI GitHub Actions (`.github/workflows/build.yml`) đã viết nhưng **chưa chạy lần nào**.
+- Giai đoạn 7: đã có file systemd, script procd, README. Phần 👤 trên máy thật chưa làm.
+- Chưa thử với đầu thu Dahua thật.
+
+Quyết định thêm khi triển khai:
+- Sai mật khẩu đầu thu: phía server chỉ thử một lần rồi đánh dấu "sai tài khoản", không tự thử lại cho tới khi admin lưu lại đầu thu hoặc "Thử kết nối" thành công (giai đoạn 2 cho thử lại có giãn cách, giai đoạn 5 đòi chỉ thử một lần — áp dụng: lệnh `record` thử lại, server thì không).
+- Chỉ một lần băm Argon2 chạy cùng lúc (8MB mỗi lần) để đăng nhập dồn dập không đẩy RAM vượt ngân sách.
+- Trạng thái "trực tuyến" của đầu thu kiểm bằng kết nối TCP mỗi 30 giây (không đăng nhập), để không tính là lần đăng nhập sai.
+
 ## Các giai đoạn
 
 ### 1. Khung dự án và build cho R3 ngay từ đầu

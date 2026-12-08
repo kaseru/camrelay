@@ -1,0 +1,5 @@
+# Pinned stable toolchain for x86_64 / aarch64 / armv7.
+# mipsel (tier 3) uses the nightly pinned in .github/workflows/build.yml (MIPSEL_NIGHTLY).
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"

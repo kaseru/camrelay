@@ -4,6 +4,131 @@ Ultra-light Rust relay that pulls live video from one or more Dahua NVRs and ser
 
 Server Rust siêu nhẹ, lấy hình trực tiếp từ một hoặc nhiều đầu thu Dahua và phát ra trình duyệt điện thoại. Có đăng nhập, vai trò admin và người xem, phân quyền theo từng camera. Không chuyển mã, chỉ một file chạy tĩnh, chạy được trên Debian x86_64, ARM và router OpenWrt MIPS (ví dụ Xiaomi R3 RAM 128MB).
 
-**Status / Trạng thái:** planning, see [plans/CAMRELAY_PLAN.md](plans/CAMRELAY_PLAN.md) (đang lên kế hoạch).
+UI languages / Ngôn ngữ giao diện: English, Tiếng Việt. Plan / Kế hoạch: [plans/CAMRELAY_PLAN.md](plans/CAMRELAY_PLAN.md).
 
-UI languages / Ngôn ngữ giao diện: English, Tiếng Việt.
+---
+
+## English
+
+### How it works
+
+```
+phone browser ──HTTPS──> reverse proxy / tunnel ──HTTP──> camrelay ──RTSP (or RTSP over HTTP)──> NVR
+                                                           (LAN)                                  (never exposed)
+```
+
+- One connection per camera to the NVR, shared by every viewer; dropped 30 s after the last viewer leaves.
+- H.264 is repackaged into fragmented MP4 and sent over WebSocket; the page plays it with Media Source Extensions (`ManagedMediaSource` on iPhone, iOS 17.1+). Nothing is decoded or re-encoded.
+- Works when the NVR only exposes its web port (80): RTSP tunnelled over HTTP.
+- Each NVR is independent: one that is offline or has a wrong password never slows the others. A wrong NVR password is tried **once** and then blocked until an admin changes it, so the NVR never locks the account.
+- Everything (settings, NVRs, cameras, users) lives in one JSON file written atomically with mode 600, only when an admin changes something. Sessions and logs stay in RAM.
+
+### Install
+
+Download the binary for your platform from the CI artifacts (`x86_64`, `aarch64`, `armv7`, `mipsel`).
+
+**Debian / Ubuntu (systemd)**
+
+```sh
+sudo install -m 755 camrelay /usr/local/bin/camrelay
+sudo cp packaging/debian/camrelay.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now camrelay
+```
+
+The service listens on `127.0.0.1:8080` and stores its config in `/etc/camrelay/config.json`. Edit `ExecStart` to change flags.
+
+**OpenWrt (e.g. Xiaomi R3)** — run it by hand first; install the service only once you are happy:
+
+```sh
+scp camrelay-mipsel root@192.168.1.1:/tmp/camrelay
+ssh root@192.168.1.1 '/tmp/camrelay --listen 192.168.1.1:8080 --config /tmp/camrelay.json'
+# when it works:
+cp /tmp/camrelay /usr/bin/ && chmod 755 /usr/bin/camrelay
+cp camrelay.init /etc/init.d/camrelay && chmod 755 /etc/init.d/camrelay   # from packaging/openwrt/
+echo /etc/camrelay/ >> /etc/sysupgrade.conf
+/etc/init.d/camrelay enable && /etc/init.d/camrelay start
+```
+
+### First run
+
+1. Open `http://<server>:8080` **from the local network** and create the admin account (this page refuses requests from the Internet).
+2. Settings › NVRs › *Add NVR*: address, port, connection type (*RTSP over HTTP*, port 80, or *direct RTSP*, port 554) and a **view-only** NVR account.
+3. *Test connection* lists the channels with codec and resolution (it only sends DESCRIBE; nothing on the NVR is changed). Tick the channels to add.
+4. Settings › Users: add viewers and grant whole NVRs (cameras added later are included) or single cameras.
+
+### Command line
+
+```
+camrelay [serve] [--listen 127.0.0.1:8080] [--config /etc/camrelay/config.json]
+                 [--trust-proxy 10.0.0.5,127.0.0.1] [--max-streams N]
+camrelay record <rtsp://user:pass@host/path | http://user:pass@host/path> [--secs 30] [--out out.mp4]
+camrelay --version
+```
+
+- `--trust-proxy`: only these peers may set `X-Forwarded-For` / `X-Real-IP` / `CF-Connecting-IP` and `X-Forwarded-Proto` (used for login lockout, the local-only setup page and `Secure` cookies).
+- `--max-streams`: cameras streaming at once (default 4 on MIPS, 16 elsewhere; can also be set in Settings › Status). Above it viewers see "server is busy".
+- `record` is a test tool: it writes N seconds of a stream to an MP4 file, reconnecting as needed.
+
+### Putting it on the Internet
+
+camrelay has no HTTPS on purpose (TLS is expensive on routers without FPU). Put it behind either:
+
+- **Cloudflare Tunnel** running on a Debian box (not on the router: `cloudflared` needs ~30 MB RAM), pointing at camrelay; or
+- **port forward → reverse proxy with HTTPS** (Caddy, nginx). Never forward a port straight to camrelay or to the NVR.
+
+Then pass the proxy address with `--trust-proxy`. WebSocket must be allowed through the proxy (`/ws/`).
+
+### Development
+
+```sh
+cargo test                          # unit tests
+python3 scripts/check_i18n.py       # en/vi dictionaries in sync, no hard-coded text
+cargo build --release && cargo build --release --example fakenvr
+python3 scripts/e2e_test.py         # full flow against a fake NVR (needs ffmpeg)
+```
+
+`examples/fakenvr.rs` is a fake Dahua NVR (direct RTSP + RTSP over HTTP, digest auth) that loops an H.264 file — handy without hardware.
+
+### Measurements
+
+| Platform | Case | RAM | CPU |
+|---|---|---|---|
+| macOS x86_64 (dev box, release build) | idle | 7 MB RSS (mostly system libraries) | – |
+| macOS x86_64 (dev box, release build) | 4 sub streams, 6 viewers | 18 MB RSS | 0.3 % |
+| Xiaomi R3 (mipsel) | 1 sub stream, 3 viewers | *to be measured* (target ≤ 12 MB) | *target ≤ 25 %* |
+| Xiaomi R3 (mipsel) | 4 sub streams from 2 NVRs | *to be measured* (target ≤ 16 MB) | |
+
+Binary size: 0.8 MB (macOS x86_64 release). CI fails a build over 3 MB.
+
+---
+
+## Tiếng Việt
+
+### Cách hoạt động
+
+- Mỗi camera chỉ có **một** kết nối tới đầu thu, dùng chung cho mọi người xem; không còn ai xem thì ngắt sau 30 giây.
+- Luồng H.264 được đóng gói lại thành fMP4 và gửi qua WebSocket; trang web phát bằng Media Source Extensions (iPhone dùng `ManagedMediaSource`, cần iOS 17.1 trở lên). Không giải mã, không mã hoá lại.
+- Đầu thu chỉ mở cổng web (80) vẫn lấy được hình nhờ RTSP qua HTTP.
+- Các đầu thu độc lập nhau. Sai mật khẩu đầu thu thì server chỉ thử **một lần** rồi dừng tới khi admin sửa, để đầu thu không khoá tài khoản.
+- Cấu hình, đầu thu, camera, người dùng nằm trong một file JSON, ghi an toàn (file tạm rồi đổi tên), quyền 600, chỉ ghi khi admin thay đổi. Phiên đăng nhập và log chỉ ở RAM.
+
+### Cài đặt
+
+**Debian:** chép file chạy vào `/usr/local/bin/camrelay`, chép `packaging/debian/camrelay.service` vào `/etc/systemd/system/`, rồi `systemctl enable --now camrelay`. Mặc định nghe `127.0.0.1:8080`, cấu hình ở `/etc/camrelay/config.json`.
+
+**OpenWrt (Xiaomi R3):** chạy tay trước (`/tmp/camrelay --listen 192.168.1.1:8080 --config /tmp/camrelay.json`), ổn rồi mới chép vào `/usr/bin/`, cài `packaging/openwrt/camrelay.init` vào `/etc/init.d/camrelay`, thêm `/etc/camrelay/` vào `/etc/sysupgrade.conf` để giữ khi nâng cấp firmware. Log nằm trong RAM (`logread -e camrelay`), không ghi flash.
+
+### Lần chạy đầu
+
+1. Mở `http://<server>:8080` **từ mạng nội bộ**, tạo tài khoản quản trị (trang này từ chối truy cập từ Internet).
+2. Quản trị › Đầu thu › *Thêm đầu thu*: địa chỉ, cổng, cách kết nối (*RTSP qua HTTP* cổng 80 hoặc *RTSP trực tiếp* cổng 554) và một tài khoản **chỉ-xem** trên đầu thu.
+3. *Thử kết nối* liệt kê các kênh kèm codec và độ phân giải (chỉ gửi lệnh DESCRIBE, không đổi gì trên đầu thu). Đánh dấu kênh cần thêm.
+4. Quản trị › Người dùng: thêm người xem, cấp quyền cả đầu thu (gồm camera thêm sau) hoặc từng camera.
+
+### Đưa ra Internet
+
+App không làm HTTPS. Dùng **Cloudflare Tunnel** chạy trên máy Debian (không chạy trên R3), hoặc **port forward tới reverse proxy có HTTPS**. Không bao giờ mở cổng thẳng vào camrelay hay vào đầu thu. Khai báo IP proxy bằng `--trust-proxy`.
+
+### Số đo
+
+Xem bảng ở phần tiếng Anh. Số đo trên Xiaomi R3 cần chạy thử trên máy thật (giai đoạn 7 của plan).
