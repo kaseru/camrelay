@@ -1,6 +1,6 @@
 [package]
 name = "camrelay"
-version = "0.2.3"
+version = "0.2.4"
 edition = "2024"
 description = "Ultra-light relay from Dahua NVRs to phone browsers"
 license = "MIT"
