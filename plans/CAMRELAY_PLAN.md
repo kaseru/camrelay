@@ -69,7 +69,7 @@ Một file chạy duy nhất đặt trong mạng LAN. Nó lấy hình từ đầ
 ## Trạng thái (8/12/2026)
 
 - Giai đoạn 1–6 đã code xong. Đã kiểm trên máy dev với đầu thu giả (`examples/fakenvr.rs`): unit test, `scripts/check_i18n.py`, `scripts/e2e_test.py` (36 mục) và chạy thật trong Chrome (MSE phát hình, desktop + mobile).
-- mipsel/aarch64/armv7/x86_64 musl: `cargo check` qua cả 4 nền (mipsel với nightly-2026-12-01 + build-std). CI GitHub Actions (`.github/workflows/build.yml`) đã viết nhưng **chưa chạy lần nào**.
+- CI GitHub Actions xanh cả 4 bản, đều liên kết tĩnh và chạy được `--version` qua qemu: x86_64 1,06MB, aarch64 0,95MB, armv7 0,93MB, mipsel (soft-float, nightly-2026-12-01 + build-std) 1,10MB. Bản mipsel lớn hơn mốc ≤ 1MB của giai đoạn 1 vì đã có đủ tính năng; vẫn dưới mốc 3MB.
 - Giai đoạn 7: đã có file systemd, script procd, README. Phần 👤 trên máy thật chưa làm.
 - Chưa thử với đầu thu Dahua thật.
 
