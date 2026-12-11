@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::AsyncWriteExt;
 
-use crate::fmp4::{Timeline, init_segment, media_segment};
+use crate::fmp4::{Timeline, init_segment};
 use crate::live::{Live, Out};
 use crate::log;
 use crate::rtsp::Source;
@@ -14,7 +14,6 @@ pub async fn run(src: Source, secs: u64, out: &str) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(secs);
     let mut timeline = Timeline::new();
     let mut init: Option<Vec<u8>> = None;
-    let mut seq = 0u32;
     let mut frames = 0u64;
     let mut backoff = 1u64;
 
@@ -59,12 +58,16 @@ pub async fn run(src: Source, secs: u64, out: &str) -> Result<(), String> {
                     if init.is_none() {
                         continue;
                     }
-                    let (dts, dur) = timeline.next(f.rtp_ts);
-                    seq += 1;
-                    file.write_all(&media_segment(seq, dts, dur, f.key, &f.data)).await.map_err(|e| e.to_string())?;
-                    frames += 1;
+                    if let Some((seg, _)) = timeline.push(f.rtp_ts, f.key, f.data) {
+                        file.write_all(&seg).await.map_err(|e| e.to_string())?;
+                        frames += 1;
+                    }
                 }
             }
+        }
+        if let Some((seg, _)) = timeline.flush() {
+            file.write_all(&seg).await.map_err(|e| e.to_string())?;
+            frames += 1;
         }
         if Instant::now() >= deadline {
             live.close().await;

@@ -242,6 +242,19 @@ export class Player {
         v.currentTime = Math.max(start, end - TARGET);
         this.started = true;
       }
+      // Stuck in a small hole in the buffer (frames missing from the source): skip it, the
+      // browser would otherwise wait there forever.
+      const t = v.currentTime;
+      let inside = false;
+      for (let i = 0; i < b.length && !inside; i++) inside = b.start(i) <= t + 0.01 && t < b.end(i);
+      if (!inside) {
+        for (let i = 0; i < b.length; i++) {
+          if (b.start(i) > t && b.start(i) - t < 1) {
+            v.currentTime = b.start(i) + 0.01;
+            break;
+          }
+        }
+      }
       const lag = end - v.currentTime;
       if (this.buffering) {
         if (lag >= TARGET) {

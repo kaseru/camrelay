@@ -202,20 +202,39 @@ pub fn media_segment(seq: u32, dts: u64, duration: u32, key: bool, data: &[u8]) 
     w.0
 }
 
-/// Turns 32-bit RTP timestamps into a monotonic 64-bit decode time and per-frame durations.
+/// Smallest gap between two frames (10 ms). Dahua NVRs often stamp a burst of frames with the
+/// same timestamp after a pause; they are spaced by this much and the clock catches up after.
+const MIN_GAP: u64 = TIMESCALE as u64 / 100;
+
+struct Pending {
+    dts: u64,
+    key: bool,
+    data: Vec<u8>,
+}
+
+/// Turns frames with 32-bit RTP timestamps into media segments on a monotonic 64-bit clock.
+///
+/// The clock follows the device clock: it never runs ahead of it for long, otherwise the browser
+/// plays faster than video arrives and keeps stalling. Each frame is held until the next one
+/// arrives so its duration is the real gap to the next frame (no holes in the browser buffer).
 pub struct Timeline {
     base: u64,
     last_rtp: Option<u32>,
+    /// Device clock mapped onto our timeline.
+    src: u64,
     last_dts: u64,
     last_dur: u32,
+    seq: u32,
+    pending: Option<Pending>,
 }
 
 impl Timeline {
     pub fn new() -> Self {
-        Timeline { base: 0, last_rtp: None, last_dts: 0, last_dur: 6000 }
+        Timeline { base: 0, last_rtp: None, src: 0, last_dts: 0, last_dur: 6000, seq: 0, pending: None }
     }
 
     /// Start a new RTSP session: continue after the last frame instead of jumping back to 0.
+    /// Call `flush` first.
     pub fn reset_source(&mut self) {
         if self.last_rtp.is_some() {
             self.base = self.last_dts + u64::from(self.last_dur);
@@ -223,21 +242,48 @@ impl Timeline {
         self.last_rtp = None;
     }
 
-    /// Returns (dts, duration) for a frame with this RTP timestamp.
-    pub fn next(&mut self, rtp: u32) -> (u64, u32) {
+    fn dts(&mut self, rtp: u32) -> u64 {
         let dts = match self.last_rtp {
-            None => self.base,
+            None => {
+                self.src = self.base;
+                self.base
+            }
             Some(prev) => {
                 let delta = rtp.wrapping_sub(prev);
-                // Ignore backwards or absurd jumps (> 10 s): keep a steady clock instead.
-                let delta = if delta == 0 || delta > 10 * TIMESCALE { self.last_dur } else { delta };
-                self.last_dur = delta;
-                self.last_dts + u64::from(delta)
+                if delta > 10 * TIMESCALE {
+                    // Backwards or absurd jump: carry on as if one frame went by.
+                    self.src = self.last_dts + u64::from(self.last_dur);
+                } else {
+                    self.src += u64::from(delta);
+                }
+                self.src.max(self.last_dts + MIN_GAP)
             }
         };
         self.last_rtp = Some(rtp);
+        dts
+    }
+
+    /// Add a frame. Returns the previous frame's media segment and key flag, now that its
+    /// duration is known.
+    pub fn push(&mut self, rtp: u32, key: bool, data: Vec<u8>) -> Option<(Vec<u8>, bool)> {
+        let dts = self.dts(rtp);
+        let out = self.pending.take().map(|p| {
+            self.last_dur = u32::try_from(dts - p.dts).unwrap_or(u32::MAX).max(1);
+            self.emit(p)
+        });
         self.last_dts = dts;
-        (dts, self.last_dur)
+        self.pending = Some(Pending { dts, key, data });
+        out
+    }
+
+    /// The held frame, with the last known duration (session ended or new init segment coming).
+    pub fn flush(&mut self) -> Option<(Vec<u8>, bool)> {
+        self.pending.take().map(|p| self.emit(p))
+    }
+
+    fn emit(&mut self, p: Pending) -> (Vec<u8>, bool) {
+        self.seq = self.seq.wrapping_add(1);
+        (media_segment(self.seq, p.dts, self.last_dur, p.key, &p.data), p.key)
     }
 }
 
@@ -245,13 +291,50 @@ impl Timeline {
 mod tests {
     use super::*;
 
+    /// (dts, duration) of a media segment.
+    fn times(seg: &[u8]) -> (u64, u32) {
+        let find = |tag: &[u8]| seg.windows(4).position(|w| w == tag).unwrap();
+        let tfdt = find(b"tfdt");
+        let trun = find(b"trun");
+        let dts = u64::from_be_bytes(seg[tfdt + 8..tfdt + 16].try_into().unwrap());
+        let dur = u32::from_be_bytes(seg[trun + 16..trun + 20].try_into().unwrap());
+        (dts, dur)
+    }
+
+    fn run(t: &mut Timeline, ts: &[u32]) -> Vec<(u64, u32)> {
+        let mut out: Vec<_> = ts.iter().filter_map(|&r| t.push(r, false, vec![0])).map(|(s, _)| times(&s)).collect();
+        out.extend(t.flush().map(|(s, _)| times(&s)));
+        out
+    }
+
     #[test]
     fn timeline_wraps_and_continues() {
         let mut t = Timeline::new();
-        assert_eq!(t.next(u32::MAX - 2999), (0, 6000));
-        assert_eq!(t.next(0), (3000, 3000));
+        assert_eq!(run(&mut t, &[u32::MAX - 2999, 0]), [(0, 3000), (3000, 3000)]);
         t.reset_source();
-        assert_eq!(t.next(123).0, 6000);
+        assert_eq!(run(&mut t, &[123]), [(6000, 3000)]);
+    }
+
+    #[test]
+    fn duration_is_gap_to_next_frame() {
+        let mut t = Timeline::new();
+        assert_eq!(run(&mut t, &[0, 3600, 32400]), [(0, 3600), (3600, 28800), (32400, 28800)]);
+    }
+
+    #[test]
+    fn same_timestamp_burst_does_not_drift() {
+        // 320 ms pause, then frames stamped together, then the normal 40 ms cadence.
+        let mut t = Timeline::new();
+        let out = run(&mut t, &[0, 28800, 28800, 28800, 32400, 36000]);
+        let dts: Vec<u64> = out.iter().map(|x| x.0).collect();
+        assert_eq!(dts, [0, 28800, 29700, 30600, 32400, 36000]);
+    }
+
+    #[test]
+    fn backwards_jump_continues() {
+        let mut t = Timeline::new();
+        let dts: Vec<u64> = run(&mut t, &[90000, 93600, 1000, 4600]).iter().map(|x| x.0).collect();
+        assert_eq!(dts, [0, 3600, 7200, 10800]);
     }
 
     #[test]

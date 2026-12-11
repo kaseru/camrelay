@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
 use crate::app::App;
-use crate::fmp4::{Timeline, init_segment, media_segment};
+use crate::fmp4::{Timeline, init_segment};
 use crate::live::{Live, Out};
 use crate::log;
 use crate::rtsp::Error;
@@ -361,7 +361,6 @@ async fn sleep_or_idle(app: &App, hub: &Arc<Hub>, secs: u64) -> bool {
 async fn ingest(app: Arc<App>, hub: Arc<Hub>) {
     let mut backoff = 1u64;
     let mut timeline = Timeline::new();
-    let mut seq = 0u32;
     let mut have_init = false;
     loop {
         let src = {
@@ -392,9 +391,12 @@ async fn ingest(app: Arc<App>, hub: Arc<Hub>) {
                 timeline.reset_source();
                 hub.set_status("live");
 
-                loop {
+                let err = loop {
                     match live.next().await {
                         Ok(Out::Init(p)) => {
+                            if let Some((seg, key)) = timeline.flush() {
+                                hub.push_frame(seg, key);
+                            }
                             hub.set_init(p.codec_string(), init_segment(&p));
                             have_init = true;
                         }
@@ -402,9 +404,9 @@ async fn ingest(app: Arc<App>, hub: Arc<Hub>) {
                             if !have_init {
                                 continue;
                             }
-                            let (dts, dur) = timeline.next(f.rtp_ts);
-                            seq = seq.wrapping_add(1);
-                            hub.push_frame(media_segment(seq, dts, dur, f.key, &f.data), f.key);
+                            if let Some((seg, key)) = timeline.push(f.rtp_ts, f.key, f.data) {
+                                hub.push_frame(seg, key);
+                            }
                         }
                         Err(e) => break e,
                     }
@@ -414,7 +416,11 @@ async fn ingest(app: Arc<App>, hub: Arc<Hub>) {
                         live.close().await;
                         return;
                     }
+                };
+                if let Some((seg, key)) = timeline.flush() {
+                    hub.push_frame(seg, key);
                 }
+                err
             }
             Err(e) => e,
         };
