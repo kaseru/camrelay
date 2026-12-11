@@ -2,7 +2,16 @@
 // (ManagedMediaSource on iPhone, iOS 17.1+).
 
 const MS = window.ManagedMediaSource || window.MediaSource;
-const MAX_LAG = 2.0; // seconds behind live edge before jumping forward
+// Live-edge policy. Video arrives frame by frame over the network (often through a tunnel),
+// so it comes in bursts: keep a small cushion instead of playing right at the edge, catch up
+// by playing slightly faster, and only jump when far behind. Jumping and running dry are what
+// make live video look jerky.
+const TARGET = 0.8; // seconds of video kept ahead of the playhead
+const FAST_ABOVE = TARGET + 0.7; // behind by more than this: play a bit faster
+const FAST_RATE = 1.08;
+const SLOW_BELOW = TARGET / 2; // cushion running low: play a bit slower
+const SLOW_RATE = 0.95;
+const MAX_LAG = 5.0; // behind by more than this: jump to the cushion
 const KEEP_BEHIND = 10; // seconds of played video kept in the buffer
 
 export function canPlay() {
@@ -31,6 +40,13 @@ export class Player {
     video.disableRemotePlayback = true; // required for ManagedMediaSource
     video.setAttribute('playsinline', '');
     video.setAttribute('muted', '');
+    // Ran dry: hold until a cushion has built up again, so playback resumes smoothly
+    // instead of stuttering frame by frame at the live edge.
+    video.addEventListener('waiting', () => {
+      if (!this.sb) return;
+      this.buffering = true;
+      video.pause();
+    });
   }
 
   setState(s) {
@@ -67,6 +83,9 @@ export class Player {
     this.queue = [];
     this.sb = null;
     this.codec = null;
+    this.buffering = true;
+    this.started = false;
+    this.video.playbackRate = 1;
     if (this.ms) {
       this.ms = null;
       this.video.removeAttribute('src');
@@ -217,10 +236,29 @@ export class Player {
     if (b && b.length) {
       const end = b.end(b.length - 1);
       const start = b.start(0);
-      if (v.currentTime < start || end - v.currentTime > MAX_LAG) {
-        v.currentTime = Math.max(start, end - 0.3);
+      // First frames (the server sends the cached GOP from its keyframe) or far behind: jump
+      // to the cushion. Never seek in normal playback, a seek is a visible hitch.
+      if (!this.started || v.currentTime < start || end - v.currentTime > MAX_LAG) {
+        v.currentTime = Math.max(start, end - TARGET);
+        this.started = true;
       }
-      if (v.paused) v.play().catch(() => {});
+      const lag = end - v.currentTime;
+      if (this.buffering) {
+        if (lag >= TARGET) {
+          this.buffering = false;
+          v.play().catch(() => {});
+        }
+      } else if (v.paused) {
+        v.play().catch(() => {});
+      }
+      // Smooth catch-up after a burst, and a slight slow-down when the cushion runs low (the camera
+      // often delivers a little slower than its own timestamps say), with hysteresis so the
+      // rate does not flap. Changes of a few percent are not visible; a freeze is.
+      let rate = v.playbackRate;
+      if (lag > FAST_ABOVE) rate = FAST_RATE;
+      else if (lag < SLOW_BELOW) rate = SLOW_RATE;
+      else if ((rate > 1 && lag < TARGET + 0.2) || (rate < 1 && lag > TARGET)) rate = 1;
+      if (v.playbackRate !== rate) v.playbackRate = rate;
       if (this.state !== 'live' && end > start) this.setState('live');
       this.retry = 0;
     }
