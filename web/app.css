@@ -367,6 +367,7 @@ input[type="checkbox"] { width: 18px; height: 18px; margin: 0; accent-color: var
 .dialog-sm { max-width: 420px; }
 .dialog-md { max-width: 520px; }
 .dialog-lg { max-width: 640px; }
+.dialog-fixed { height: min(560px, 92dvh); }
 .dialog-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 18px 20px 14px; border-bottom: 1px solid var(--border); }
 .dialog-titles { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding-top: 6px; }
 .dialog-title { font-size: 18px; line-height: 26px; font-weight: 600; overflow-wrap: anywhere; }

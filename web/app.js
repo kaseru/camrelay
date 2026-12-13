@@ -32,6 +32,7 @@ const SVG = {
   layout4: '<path d="M2.5 6h3M8 6h3M13.5 6h3M19 6h3M2.5 12h3M8 12h3M13.5 12h3M19 12h3M2.5 18h3M8 18h3M13.5 18h3M19 18h3" stroke-width="3" stroke-linecap="butt"/>',
   globe: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
   smartphone: '<rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/>',
+  monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/>',
   share: '<path d="M12 3v12"/><path d="m8 7 4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/>',
   dots: '<circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/>',
   wifioff: '<path d="M12 20h.01"/><path d="M8.5 16.43a5 5 0 0 1 7 0"/><path d="M2 2l20 20"/><path d="M5 12.86a10 10 0 0 1 5.17-2.69"/><path d="M19 12.86a10 10 0 0 0-2-1.43"/><path d="M2 8.82a15 15 0 0 1 4.17-2.65"/><path d="M10.66 5c4.01-.36 8.14.9 11.34 3.76"/>',
@@ -364,6 +365,7 @@ function accountSheet() {
       h('div.stack-tight',
         canInstall() ? button(t('install.menu'), { icon: 'smartphone', onclick: () => { d.close(); openInstall(); } }) : null,
         button(t('account.change_password'), { icon: 'key', onclick: () => { d.close(); passwordDialog(); } }),
+        button(t('devices.menu'), { icon: 'monitor', onclick: () => { d.close(); devicesDialog(); } }),
         button(t('account.logout'), {
           icon: 'logout',
           onclick: async () => {
@@ -406,6 +408,100 @@ function passwordDialog() {
     body: form,
     footer: [button(t('common.cancel'), { onclick: () => d.close() }), save],
   });
+}
+
+// "Chrome · Android" from a User-Agent string; enough to recognise one's own devices.
+function deviceName(ua) {
+  const browser = [[/Edg\//, 'Edge'], [/OPR\//, 'Opera'], [/SamsungBrowser/, 'Samsung Internet'], [/CriOS|Chrome\//, 'Chrome'],
+    [/FxiOS|Firefox\//, 'Firefox'], [/Safari\//, 'Safari']].find(([re]) => re.test(ua));
+  const os = [[/iPhone/, 'iPhone'], [/iPad/, 'iPad'], [/Android/, 'Android'], [/Windows/, 'Windows'], [/CrOS/, 'ChromeOS'],
+    [/Mac OS X/, 'macOS'], [/Linux/, 'Linux']].find(([re]) => re.test(ua));
+  const parts = [browser && browser[1], os && os[1]].filter(Boolean);
+  return parts.length ? parts.join(' · ') : t('devices.unknown');
+}
+
+function lastUsed(ts) {
+  const ago = Math.max(0, Date.now() / 1000 - ts);
+  if (ago < 120) return t('devices.now');
+  if (ago < 3600) return t('devices.min_ago', { n: Math.floor(ago / 60) });
+  if (ago < 86400) return t('devices.hour_ago', { n: Math.floor(ago / 3600) });
+  return t('devices.day_ago', { n: Math.floor(ago / 86400) });
+}
+
+function devicesDialog() {
+  const body = h('div');
+  const others = button(t('devices.sign_out_others'), {
+    variant: 'ghost-danger',
+    icon: 'logout',
+    onclick: async () => {
+      const ok = await confirmDialog({ title: t('devices.others_title'), description: t('devices.others_desc'), confirm: t('devices.sign_out_others') });
+      if (!ok) return;
+      setBusy(others, true, t('devices.signing_out'));
+      try {
+        await api('/api/me/sessions/others', {});
+        toast(t('devices.others_done'));
+        load();
+      } catch (err) {
+        toast(errText(err.code), 'error');
+      } finally {
+        setBusy(others, false);
+      }
+    },
+  });
+  const d = dialog({
+    title: t('devices.title'),
+    description: t('devices.desc'),
+    body,
+    footer: [others, button(t('common.close'), { onclick: () => d.close() })],
+  });
+  d.box.classList.add('dialog-fixed');
+
+  function row(s) {
+    const mobile = /Mobi|iPhone|iPad|Android/.test(s.agent);
+    const out = s.current ? null : button(t('devices.sign_out'), {
+      variant: 'ghost',
+      size: 'sm',
+      label: t('devices.sign_out_one', { name: deviceName(s.agent) }),
+      onclick: async () => {
+        setBusy(out, true, t('devices.signing_out'));
+        try {
+          await api(`/api/me/sessions/${encodeURIComponent(s.id)}/delete`, {});
+          toast(t('devices.signed_out'));
+          el.remove();
+        } catch (err) {
+          setBusy(out, false);
+          if (err.code === 'not_found') el.remove();
+          else toast(errText(err.code), 'error');
+        }
+      },
+    });
+    const el = h('div.row',
+      h('div.row-icon', icon(mobile ? 'smartphone' : 'monitor')),
+      h('div.row-main',
+        h('div.row-title', h('span.truncate', deviceName(s.agent)), s.current ? badge(t('devices.this'), 'accent') : null),
+        h('div.row-sub', h('span.mono', s.ip), h('span', s.current ? t('devices.now') : lastUsed(s.at)))),
+      out ? h('div.row-actions', out) : null);
+    return el;
+  }
+
+  async function load() {
+    body.setAttribute('aria-busy', 'true');
+    body.replaceChildren(h('div.list', [1, 2, 3].map(() => h('div.row.skeleton-row'))));
+    try {
+      const r = await api('/api/me/sessions');
+      body.replaceChildren(h('div.stack',
+        h('div.list.list-compact', r.sessions.map(row)),
+        r.sessions.length < 2 ? h('p.muted', t('devices.no_others')) : null,
+        h('p.field-hint', t('devices.note'))));
+    } catch (err) {
+      body.replaceChildren(h('div.stack',
+        h('div.alert', { role: 'alert' }, icon('alert'), h('span', errText(err.code))),
+        h('div', button(t('common.retry'), { onclick: load }))));
+    } finally {
+      body.removeAttribute('aria-busy');
+    }
+  }
+  load();
 }
 
 // ------------------------------------------------------------------ players

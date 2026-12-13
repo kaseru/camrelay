@@ -68,8 +68,24 @@ pub fn verify_password(pw: &str, phc: &str) -> bool {
 }
 
 struct Seen {
+    /// Short id shown to the browser instead of the cookie itself.
+    id: String,
     user_id: u32,
     last_seen: Instant,
+    at: u64,
+    ip: String,
+    agent: String,
+}
+
+/// One signed-in browser, for the "Signed-in devices" list.
+#[derive(Serialize)]
+pub struct Device {
+    pub id: String,
+    pub ip: String,
+    pub agent: String,
+    /// Last use (unix time).
+    pub at: u64,
+    pub current: bool,
 }
 
 /// A cookie with a valid signature that has not expired or been signed out.
@@ -102,7 +118,7 @@ struct Fails {
 
 pub struct Auth {
     key: hmac::Key,
-    /// Cookies used since start: only for the "signed-in devices" count.
+    /// Cookies used since start: the "signed-in devices" list and count.
     seen: Mutex<HashMap<String, Seen>>,
     /// Signed-out cookies until they would expire anyway (unix time).
     revoked: Mutex<HashMap<String, u64>>,
@@ -152,9 +168,47 @@ impl Auth {
         if self.revoked.lock().unwrap_or_else(|e| e.into_inner()).contains_key(token) {
             return None;
         }
-        let mut s = self.seen.lock().unwrap_or_else(|e| e.into_inner());
-        s.insert(token.to_string(), Seen { user_id, last_seen: Instant::now() });
         Some(Token { user_id, ver, issued })
+    }
+
+    /// Remember that a valid cookie was just used, from where and by which browser.
+    pub fn mark_seen(&self, token: &str, user_id: u32, ip: IpAddr, agent: &str) {
+        let mut s = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        let e = s.entry(token.to_string()).or_insert_with(|| Seen {
+            id: crate::util::random_hex(6),
+            user_id,
+            last_seen: Instant::now(),
+            at: 0,
+            ip: String::new(),
+            agent: agent.chars().take(200).collect(),
+        });
+        e.last_seen = Instant::now();
+        e.at = unix_now();
+        e.ip = ip.to_string();
+    }
+
+    /// The user's browsers seen since start, most recent first.
+    pub fn devices(&self, user_id: u32, current: &str) -> Vec<Device> {
+        let s = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out: Vec<Device> = s
+            .iter()
+            .filter(|(_, v)| v.user_id == user_id)
+            .map(|(k, v)| Device {
+                id: v.id.clone(),
+                ip: v.ip.clone(),
+                agent: v.agent.clone(),
+                at: v.at,
+                current: k == current,
+            })
+            .collect();
+        out.sort_by(|a, b| b.current.cmp(&a.current).then(b.at.cmp(&a.at)));
+        out
+    }
+
+    /// The cookie behind a device id of this user.
+    pub fn device_token(&self, user_id: u32, id: &str) -> Option<String> {
+        let s = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        s.iter().find(|(_, v)| v.user_id == user_id && v.id == id).map(|(k, _)| k.clone())
     }
 
     /// Sign out one cookie (logout, or replaced by a renewed one).
@@ -251,7 +305,12 @@ mod tests {
         let t = a.create_session(7, 3);
         let s = a.session_user(&t).unwrap();
         assert_eq!((s.user_id, s.ver, s.needs_renew()), (7, 3, false));
+        a.mark_seen(&t, 7, "10.0.0.2".parse().unwrap(), "Firefox");
         assert_eq!(a.session_count(7), 1);
+        let d = a.devices(7, &t);
+        assert!(d[0].current && d[0].ip == "10.0.0.2");
+        assert_eq!(a.device_token(7, &d[0].id).as_deref(), Some(t.as_str()));
+        assert!(a.device_token(8, &d[0].id).is_none());
         assert!(Auth::new(b"other").session_user(&t).is_none());
         let forged = t.replacen("7.", "8.", 1);
         assert!(a.session_user(&forged).is_none());

@@ -53,9 +53,14 @@ pub async fn route(app: &Arc<App>, req: &Request) -> Reply {
         ("POST", "/api/login") => login(app, req).await,
         ("POST", "/api/logout") => logout(app, req),
         _ => {
-            let Some(user) = current_user(app, req) else { return err(401, "unauthorized") };
+            let Some((user, _, tok)) = session(app, req) else { return err(401, "unauthorized") };
             match (req.method.as_str(), path) {
                 ("POST", "/api/me/lang") => set_lang(app, &user, req),
+                ("GET", "/api/me/sessions") => ok(json!({ "sessions": app.auth.devices(user.id, &tok) })),
+                ("POST", "/api/me/sessions/others") => sign_out_others(app, &user, req),
+                ("POST", _) if device_id(path).is_some() => {
+                    sign_out_device(app, &user, &tok, device_id(path).unwrap_or_default())
+                }
                 ("POST", "/api/me/password") => change_password(app, &user, req).await,
                 ("GET", "/api/cameras") => cameras(app, &user),
                 _ if path.starts_with("/api/admin/") => {
@@ -78,6 +83,7 @@ fn session(app: &App, req: &Request) -> Option<(User, Token, String)> {
     let t = token(req)?;
     let s = app.auth.session_user(&t)?;
     let user = app.store.get().user(s.user_id).filter(|u| u.session_ver == s.ver).cloned()?;
+    app.auth.mark_seen(&t, user.id, client_ip(app, req), req.header("user-agent").unwrap_or(""));
     Some((user, s, t))
 }
 
@@ -342,6 +348,35 @@ async fn change_password(app: &App, user: &User, req: &Request) -> Reply {
         return save(r);
     }
     // Other devices are signed out; this browser gets a new cookie.
+    app.auth.drop_user_sessions(user.id);
+    http(Response::json(200, &json!({ "ok": true })).with("Set-Cookie", fresh_cookie(app, req, user.id)))
+}
+
+/// `/api/me/sessions/<id>/delete` → `<id>`.
+fn device_id(path: &str) -> Option<&str> {
+    path.strip_prefix("/api/me/sessions/")?.strip_suffix("/delete").filter(|id| !id.is_empty())
+}
+
+/// Sign out one other browser of this user (it is listed under "Signed-in devices").
+fn sign_out_device(app: &App, user: &User, current: &str, id: &str) -> Reply {
+    match app.auth.device_token(user.id, id) {
+        Some(t) if t == current => err(400, "current_device"),
+        Some(t) => {
+            app.auth.drop_session(&t);
+            ok(json!({ "ok": true }))
+        }
+        None => err(404, "not_found"),
+    }
+}
+
+/// Sign out every other browser, including ones not seen since the last restart.
+fn sign_out_others(app: &App, user: &User, req: &Request) -> Reply {
+    if let Err(e) = app.store.update(|cfg| {
+        bump_session_ver(cfg, user.id);
+        Ok(())
+    }) {
+        return save(Err(e));
+    }
     app.auth.drop_user_sessions(user.id);
     http(Response::json(200, &json!({ "ok": true })).with("Set-Cookie", fresh_cookie(app, req, user.id)))
 }
