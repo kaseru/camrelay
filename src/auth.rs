@@ -1,5 +1,10 @@
-//! Password hashing (Argon2id, small parameters for weak routers), in-memory sessions,
+//! Password hashing (Argon2id, small parameters for weak routers), signed session cookies,
 //! per-IP lockout and a short login log. Nothing here is written to flash.
+//!
+//! A session lives in the browser cookie: `uid.ver.issued.sig` signed with HMAC-SHA256 and the
+//! key from the config file, so a restart does not sign anyone out. `ver` is the user's
+//! `session_ver`: bumping it (password change, "sign out everywhere") invalidates old cookies.
+//! The server only keeps, in RAM, which cookies it has seen (device count) and signed-out ones.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
@@ -7,15 +12,19 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use argon2::{Algorithm, Argon2, Params, Version};
+use ring::hmac;
 use serde::Serialize;
 
-use crate::util::{b64_decode, b64_encode, random_bytes, random_hex, unix_now};
+use crate::util::{b64_decode, b64_encode, hex, random_bytes, unix_now};
 
 const M_COST_KB: u32 = 8 * 1024;
 const T_COST: u32 = 2;
 const MAX_FAILS: u32 = 5;
 const LOCK_FOR: Duration = Duration::from_secs(15 * 60);
 const SESSION_IDLE: Duration = Duration::from_secs(7 * 24 * 3600);
+/// Cookie lifetime after it was issued; the app renews it daily (see `needs_renew`).
+pub const SESSION_SECS: u64 = 7 * 24 * 3600;
+const RENEW_AFTER: u64 = 24 * 3600;
 const LOG_LINES: usize = 200;
 
 fn argon(m: u32, t: u32) -> Option<Argon2<'static>> {
@@ -58,9 +67,22 @@ pub fn verify_password(pw: &str, phc: &str) -> bool {
     got.len() == want.len() && got.iter().zip(&want).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
 }
 
-pub struct Session {
-    pub user_id: u32,
+struct Seen {
+    user_id: u32,
     last_seen: Instant,
+}
+
+/// A cookie with a valid signature that has not expired or been signed out.
+pub struct Token {
+    pub user_id: u32,
+    pub ver: u32,
+    issued: u64,
+}
+
+impl Token {
+    pub fn needs_renew(&self) -> bool {
+        unix_now().saturating_sub(self.issued) > RENEW_AFTER
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -79,7 +101,11 @@ struct Fails {
 }
 
 pub struct Auth {
-    sessions: Mutex<HashMap<String, Session>>,
+    key: hmac::Key,
+    /// Cookies used since start: only for the "signed-in devices" count.
+    seen: Mutex<HashMap<String, Seen>>,
+    /// Signed-out cookies until they would expire anyway (unix time).
+    revoked: Mutex<HashMap<String, u64>>,
     fails: Mutex<HashMap<IpAddr, Fails>>,
     log: Mutex<VecDeque<LoginEvent>>,
     /// Only one Argon2 computation at a time (8 MB each) to bound RAM on routers.
@@ -87,46 +113,64 @@ pub struct Auth {
 }
 
 impl Auth {
-    pub fn new() -> Self {
+    pub fn new(key: &[u8]) -> Self {
         Auth {
-            sessions: Mutex::default(),
+            key: hmac::Key::new(hmac::HMAC_SHA256, key),
+            seen: Mutex::default(),
+            revoked: Mutex::default(),
             fails: Mutex::default(),
             log: Mutex::default(),
             hash_gate: tokio::sync::Semaphore::new(1),
         }
     }
 
-    pub fn create_session(&self, user_id: u32) -> String {
-        let token = random_hex(24);
-        let mut s = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        s.insert(token.clone(), Session { user_id, last_seen: Instant::now() });
-        token
+    fn sign(&self, body: &str) -> String {
+        hex(&hmac::sign(&self.key, body.as_bytes()).as_ref()[..16])
     }
 
-    pub fn session_user(&self, token: &str) -> Option<u32> {
-        let mut s = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        let sess = s.get_mut(token)?;
-        if sess.last_seen.elapsed() > SESSION_IDLE {
-            s.remove(token);
+    pub fn create_session(&self, user_id: u32, ver: u32) -> String {
+        let body = format!("{user_id:x}.{ver:x}.{:x}", unix_now());
+        let sig = self.sign(&body);
+        format!("{body}.{sig}")
+    }
+
+    /// Checks signature, age and sign-out; the caller compares `ver` with the user's.
+    pub fn session_user(&self, token: &str) -> Option<Token> {
+        let (body, sig) = token.rsplit_once('.')?;
+        let want = self.sign(body);
+        // constant-time compare
+        if sig.len() != want.len() || sig.bytes().zip(want.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) != 0 {
             return None;
         }
-        sess.last_seen = Instant::now();
-        Some(sess.user_id)
+        let mut it = body.split('.');
+        let mut num = || u64::from_str_radix(it.next()?, 16).ok();
+        let (user_id, ver, issued) = (u32::try_from(num()?).ok()?, u32::try_from(num()?).ok()?, num()?);
+        let now = unix_now();
+        if now.saturating_sub(issued) > SESSION_SECS || issued > now + 300 {
+            return None;
+        }
+        if self.revoked.lock().unwrap_or_else(|e| e.into_inner()).contains_key(token) {
+            return None;
+        }
+        let mut s = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        s.insert(token.to_string(), Seen { user_id, last_seen: Instant::now() });
+        Some(Token { user_id, ver, issued })
     }
 
+    /// Sign out one cookie (logout, or replaced by a renewed one).
     pub fn drop_session(&self, token: &str) {
-        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).remove(token);
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).remove(token);
+        let issued = token.split('.').nth(2).and_then(|v| u64::from_str_radix(v, 16).ok()).unwrap_or(0);
+        self.revoked.lock().unwrap_or_else(|e| e.into_inner()).insert(token.to_string(), issued + SESSION_SECS);
     }
 
-    pub fn drop_user_sessions(&self, user_id: u32, except: Option<&str>) {
-        self.sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|k, s| s.user_id != user_id || Some(k.as_str()) == except);
+    /// Forget the user's devices; their cookies are already invalid through a bumped `session_ver`.
+    pub fn drop_user_sessions(&self, user_id: u32) {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, s| s.user_id != user_id);
     }
 
     pub fn session_count(&self, user_id: u32) -> usize {
-        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).values().filter(|s| s.user_id == user_id).count()
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).values().filter(|s| s.user_id == user_id).count()
     }
 
     pub fn is_locked(&self, ip: IpAddr) -> bool {
@@ -177,7 +221,9 @@ impl Auth {
     }
 
     pub fn purge(&self) {
-        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, s| s.last_seen.elapsed() <= SESSION_IDLE);
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, s| s.last_seen.elapsed() <= SESSION_IDLE);
+        let t = unix_now();
+        self.revoked.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, exp| *exp > t);
         let now = Instant::now();
         self.fails
             .lock()
@@ -200,8 +246,23 @@ mod tests {
     }
 
     #[test]
+    fn signed_session() {
+        let a = Auth::new(b"key");
+        let t = a.create_session(7, 3);
+        let s = a.session_user(&t).unwrap();
+        assert_eq!((s.user_id, s.ver, s.needs_renew()), (7, 3, false));
+        assert_eq!(a.session_count(7), 1);
+        assert!(Auth::new(b"other").session_user(&t).is_none());
+        let forged = t.replacen("7.", "8.", 1);
+        assert!(a.session_user(&forged).is_none());
+        a.drop_session(&t);
+        assert!(a.session_user(&t).is_none());
+        assert_eq!(a.session_count(7), 0);
+    }
+
+    #[test]
     fn lockout_after_five() {
-        let a = Auth::new();
+        let a = Auth::new(b"k");
         let ip: IpAddr = "1.2.3.4".parse().unwrap();
         for _ in 0..4 {
             a.record_fail(ip);

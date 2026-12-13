@@ -22,7 +22,7 @@ phone browser ──HTTPS──> reverse proxy / tunnel ──HTTP──> camrel
 - On phones the page offers "Add to home screen" (one tap on Android Chrome over HTTPS, step-by-step help on iPhone) so camrelay opens like an app.
 - Works when the NVR only exposes its web port (80): RTSP tunnelled over HTTP.
 - Each NVR is independent: one that is offline or has a wrong password never slows the others. A wrong NVR password is tried **once** and then blocked until an admin changes it, so the NVR never locks the account.
-- Everything (settings, NVRs, cameras, users) lives in one JSON file written atomically with mode 600, only when an admin changes something. Sessions and logs stay in RAM.
+- Everything (settings, NVRs, cameras, users) lives in one JSON file written atomically with mode 600, only when an admin changes something. Sign-ins are HMAC-signed cookies (key in that file), so a restart does not sign anyone out; logs stay in RAM.
 
 ### Install (one command)
 

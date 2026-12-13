@@ -88,6 +88,9 @@ pub struct User {
     pub grant_nvrs: Vec<u32>,
     #[serde(default)]
     pub grant_cams: Vec<u32>,
+    /// Part of every session cookie; bumping it signs the user out everywhere.
+    #[serde(default)]
+    pub session_ver: u32,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -114,6 +117,9 @@ pub struct Config {
     pub cameras: Vec<Camera>,
     #[serde(default)]
     pub users: Vec<User>,
+    /// HMAC key for session cookies (base64), created on first start. Never sent to the browser.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session_key: String,
 }
 
 fn one() -> u32 {
@@ -122,7 +128,15 @@ fn one() -> u32 {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { version: 1, next_id: 1, settings: Settings::default(), nvrs: vec![], cameras: vec![], users: vec![] }
+        Config {
+            version: 1,
+            next_id: 1,
+            settings: Settings::default(),
+            nvrs: vec![],
+            cameras: vec![],
+            users: vec![],
+            session_key: String::new(),
+        }
     }
 }
 
@@ -254,6 +268,7 @@ mod tests {
             lang: None,
             grant_nvrs: vec![2, 3],
             grant_cams: vec![5, 6],
+            session_ver: 0,
         });
         assert_eq!(c.delete_nvr(2), vec![5]);
         assert_eq!(c.users[0].grant_nvrs, vec![3]);

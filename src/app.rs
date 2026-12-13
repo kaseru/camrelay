@@ -49,16 +49,33 @@ pub struct TunnelState {
     pub hostnames: Vec<String>,
 }
 
+/// Key that signs session cookies: created once and kept in the config file so a restart
+/// does not sign everyone out. If it cannot be saved, a key for this run only is used.
+fn session_key(store: &Store) -> Vec<u8> {
+    if let Some(k) = crate::util::b64_decode(&store.get().session_key).filter(|k| k.len() >= 32) {
+        return k;
+    }
+    let k: [u8; 32] = crate::util::random_bytes();
+    if let Err(e) = store.update(|cfg| {
+        cfg.session_key = crate::util::b64_encode(&k);
+        Ok(())
+    }) {
+        crate::log!("session key not saved, sign-ins end at restart: {e}");
+    }
+    k.to_vec()
+}
+
 pub fn default_max_streams() -> u32 {
     if cfg!(any(target_arch = "mips", target_arch = "mips64")) { 4 } else { 16 }
 }
 
 impl App {
     pub fn new(store: Store, opts: Opts) -> Arc<App> {
+        let auth = Auth::new(&session_key(&store));
         Arc::new(App {
             store,
             streams: Streams::default(),
-            auth: Auth::new(),
+            auth,
             opts,
             started: Instant::now(),
             nvr_states: Mutex::new(HashMap::new()),

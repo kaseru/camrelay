@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::app::{App, default_max_streams};
-use crate::auth::{hash_password, verify_password};
+use crate::auth::{SESSION_SECS, Token, hash_password, verify_password};
 use crate::http::{Reply, Request, Response};
 use crate::hub::SubError;
 use crate::rtsp::{Error as RtspError, Session};
@@ -71,12 +71,31 @@ pub async fn route(app: &Arc<App>, req: &Request) -> Reply {
 }
 
 fn token(req: &Request) -> Option<String> {
-    req.cookie(COOKIE).filter(|t| t.len() == 48 && t.bytes().all(|b| b.is_ascii_hexdigit()))
+    req.cookie(COOKIE).filter(|t| t.len() <= 80 && t.bytes().all(|b| b.is_ascii_hexdigit() || b == b'.'))
+}
+
+fn session(app: &App, req: &Request) -> Option<(User, Token, String)> {
+    let t = token(req)?;
+    let s = app.auth.session_user(&t)?;
+    let user = app.store.get().user(s.user_id).filter(|u| u.session_ver == s.ver).cloned()?;
+    Some((user, s, t))
 }
 
 fn current_user(app: &App, req: &Request) -> Option<User> {
-    let uid = app.auth.session_user(&token(req)?)?;
-    app.store.get().user(uid).cloned()
+    session(app, req).map(|s| s.0)
+}
+
+/// New cookie for this browser after its old one was invalidated or is due for renewal.
+fn fresh_cookie(app: &App, req: &Request, user_id: u32) -> String {
+    let ver = app.store.get().user(user_id).map_or(0, |u| u.session_ver);
+    session_cookie(app, req, &app.auth.create_session(user_id, ver), SESSION_SECS as u32)
+}
+
+/// Sign the user out on every device by bumping `session_ver` (saved to the config file).
+fn bump_session_ver(cfg: &mut Config, user_id: u32) {
+    if let Some(u) = cfg.users.iter_mut().find(|u| u.id == user_id) {
+        u.session_ver = u.session_ver.wrapping_add(1);
+    }
 }
 
 fn client_ip(app: &App, req: &Request) -> IpAddr {
@@ -124,15 +143,24 @@ fn user_json(u: &User) -> Value {
 }
 
 fn me(app: &App, req: &Request) -> Reply {
-    let user = current_user(app, req);
+    let sess = session(app, req);
     let no_users = app.store.get().users.is_empty();
-    ok(json!({
-        "user": user.as_ref().map(user_json),
+    let user = sess.as_ref().map(|s| &s.0);
+    let res = Response::json(200, &json!({
+        "user": user.map(user_json),
         "lang": detect_lang(req.header("accept-language")),
         "setup": no_users,
         "setup_allowed": no_users && is_local(client_ip(app, req)),
         "version": env!("CARGO_PKG_VERSION"),
-    }))
+    }));
+    // Sliding expiry: the app calls /api/me on every load, so an active browser stays signed in.
+    match sess {
+        Some((u, s, old)) if s.needs_renew() => {
+            app.auth.drop_session(&old);
+            http(res.with("Set-Cookie", fresh_cookie(app, req, u.id)))
+        }
+        _ => http(res),
+    }
 }
 
 fn valid_username(s: &str) -> bool {
@@ -191,14 +219,14 @@ async fn setup(app: &App, req: &Request) -> Reply {
             lang,
             grant_nvrs: vec![],
             grant_cams: vec![],
+            session_ver: 0,
         });
         Ok(id)
     });
     match res {
         Ok(id) => {
-            let t = app.auth.create_session(id);
             app.auth.log(client_ip(app, req), &c.username, "ok");
-            http(Response::json(200, &json!({ "ok": true })).with("Set-Cookie", session_cookie(app, req, &t, 604_800)))
+            http(Response::json(200, &json!({ "ok": true })).with("Set-Cookie", fresh_cookie(app, req, id)))
         }
         Err(e) if e == "setup_done" => err(409, "setup_done"),
         Err(e) => {
@@ -231,11 +259,8 @@ async fn login(app: &App, req: &Request) -> Reply {
         Some(u) if good => {
             app.auth.record_success(ip);
             app.auth.log(ip, &u.username, "ok");
-            let t = app.auth.create_session(u.id);
-            http(
-                Response::json(200, &json!({ "user": user_json(&u) }))
-                    .with("Set-Cookie", session_cookie(app, req, &t, 604_800)),
-            )
+            let res = Response::json(200, &json!({ "user": user_json(&u) }));
+            http(res.with("Set-Cookie", fresh_cookie(app, req, u.id)))
         }
         _ => {
             app.auth.record_fail(ip);
@@ -246,7 +271,10 @@ async fn login(app: &App, req: &Request) -> Reply {
 }
 
 fn logout(app: &App, req: &Request) -> Reply {
-    if let Some(t) = token(req) {
+    // Only remember valid cookies as signed out, so junk cannot fill the list.
+    if let Some(t) = token(req)
+        && app.auth.session_user(&t).is_some()
+    {
         app.auth.drop_session(&t);
     }
     http(Response::json(200, &json!({ "ok": true })).with("Set-Cookie", session_cookie(app, req, "", 0)))
@@ -307,12 +335,15 @@ async fn change_password(app: &App, user: &User, req: &Request) -> Reply {
         if let Some(u) = cfg.users.iter_mut().find(|u| u.id == user.id) {
             u.hash = hash;
         }
+        bump_session_ver(cfg, user.id);
         Ok(())
     });
-    if r.is_ok() {
-        app.auth.drop_user_sessions(user.id, token(req).as_deref());
+    if r.is_err() {
+        return save(r);
     }
-    save(r)
+    // Other devices are signed out; this browser gets a new cookie.
+    app.auth.drop_user_sessions(user.id);
+    http(Response::json(200, &json!({ "ok": true })).with("Set-Cookie", fresh_cookie(app, req, user.id)))
 }
 
 fn sorted_cameras(cfg: &Config) -> Vec<&Camera> {
@@ -393,9 +424,16 @@ async fn admin(app: &Arc<App>, me: &User, req: &Request) -> Reply {
         },
         ("POST", ["users", id, "kick"]) => match id.parse::<u32>() {
             Ok(id) => {
-                app.auth.drop_user_sessions(id, if id == me.id { token(req) } else { None }.as_deref());
+                if let Err(e) = app.store.update(|cfg| {
+                    bump_session_ver(cfg, id);
+                    Ok(())
+                }) {
+                    return save(Err(e));
+                }
+                app.auth.drop_user_sessions(id);
                 app.streams.kick_user(id);
-                ok(json!({ "ok": true }))
+                let res = Response::json(200, &json!({ "ok": true }));
+                http(if id == me.id { res.with("Set-Cookie", fresh_cookie(app, req, id)) } else { res })
             }
             Err(_) => err(400, "bad_request"),
         },
@@ -766,6 +804,7 @@ async fn save_user(app: &App, me: &User, req: &Request) -> Reply {
                 u.role = b.role;
                 if let Some(h) = &hash {
                     u.hash = h.clone();
+                    u.session_ver = u.session_ver.wrapping_add(1);
                 }
                 u.grant_nvrs = grant_nvrs;
                 u.grant_cams = grant_cams;
@@ -781,6 +820,7 @@ async fn save_user(app: &App, me: &User, req: &Request) -> Reply {
                     lang: None,
                     grant_nvrs,
                     grant_cams,
+                    session_ver: 0,
                 });
                 id
             }
@@ -793,7 +833,11 @@ async fn save_user(app: &App, me: &User, req: &Request) -> Reply {
                 // Permissions may have shrunk: drop live views so they are re-checked.
                 app.streams.kick_user(id);
                 if hash.is_some() {
-                    app.auth.drop_user_sessions(id, if id == me.id { token(req) } else { None }.as_deref());
+                    app.auth.drop_user_sessions(id);
+                    if id == me.id {
+                        let res = Response::json(200, &json!({ "ok": true, "id": id }));
+                        return http(res.with("Set-Cookie", fresh_cookie(app, req, id)));
+                    }
                 }
             }
             ok(json!({ "ok": true, "id": id }))
@@ -810,7 +854,7 @@ fn delete_user(app: &App, me: &User, id: u32) -> Reply {
         cfg.users.retain(|u| u.id != id);
         Ok(())
     });
-    app.auth.drop_user_sessions(id, None);
+    app.auth.drop_user_sessions(id);
     app.streams.kick_user(id);
     save(r)
 }
