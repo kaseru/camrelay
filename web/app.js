@@ -430,21 +430,24 @@ function lastUsed(ts) {
 
 function devicesDialog() {
   const body = h('div');
+  const list = h('div.list.list-compact');
+  const noOthers = h('p.muted', t('devices.no_others'));
   const others = button(t('devices.sign_out_others'), {
     variant: 'ghost-danger',
     icon: 'logout',
+    disabled: true,
     onclick: async () => {
       const ok = await confirmDialog({ title: t('devices.others_title'), description: t('devices.others_desc'), confirm: t('devices.sign_out_others') });
       if (!ok) return;
       setBusy(others, true, t('devices.signing_out'));
       try {
         await api('/api/me/sessions/others', {});
+        setBusy(others, false);
         toast(t('devices.others_done'));
         load();
       } catch (err) {
-        toast(errText(err.code), 'error');
-      } finally {
         setBusy(others, false);
+        toast(errText(err.code), 'error');
       }
     },
   });
@@ -468,10 +471,10 @@ function devicesDialog() {
           await api(`/api/me/sessions/${encodeURIComponent(s.id)}/delete`, {});
           toast(t('devices.signed_out'));
           el.remove();
+          syncOthers();
         } catch (err) {
           setBusy(out, false);
-          if (err.code === 'not_found') el.remove();
-          else toast(errText(err.code), 'error');
+          if (err.code === 'not_found') { el.remove(); syncOthers(); } else toast(errText(err.code), 'error');
         }
       },
     });
@@ -484,15 +487,22 @@ function devicesDialog() {
     return el;
   }
 
+  // "Sign out other devices" only when another device is listed.
+  function syncOthers() {
+    const n = list.children.length;
+    others.disabled = n < 2;
+    noOthers.hidden = n >= 2;
+  }
+
   async function load() {
+    others.disabled = true;
     body.setAttribute('aria-busy', 'true');
     body.replaceChildren(h('div.list', [1, 2, 3].map(() => h('div.row.skeleton-row'))));
     try {
       const r = await api('/api/me/sessions');
-      body.replaceChildren(h('div.stack',
-        h('div.list.list-compact', r.sessions.map(row)),
-        r.sessions.length < 2 ? h('p.muted', t('devices.no_others')) : null,
-        h('p.field-hint', t('devices.note'))));
+      list.replaceChildren(...r.sessions.map(row));
+      syncOthers();
+      body.replaceChildren(h('div.stack', list, noOthers, h('p.field-hint', t('devices.note'))));
     } catch (err) {
       body.replaceChildren(h('div.stack',
         h('div.alert', { role: 'alert' }, icon('alert'), h('span', errText(err.code))),
