@@ -412,7 +412,7 @@ function passwordDialog() {
 
 // "Chrome · Android" from a User-Agent string; enough to recognise one's own devices.
 function deviceName(ua) {
-  const browser = [[/Edg\//, 'Edge'], [/OPR\//, 'Opera'], [/SamsungBrowser/, 'Samsung Internet'], [/CriOS|Chrome\//, 'Chrome'],
+  const browser = [[/Edg\//, 'Edge'], [/OPR\//, 'Opera'], [/SamsungBrowser/, 'Samsung Internet'], [/CriOS|Chrome\//, 'Chrome'],  // i18n-ok: product names
     [/FxiOS|Firefox\//, 'Firefox'], [/Safari\//, 'Safari']].find(([re]) => re.test(ua));
   const os = [[/iPhone/, 'iPhone'], [/iPad/, 'iPad'], [/Android/, 'Android'], [/Windows/, 'Windows'], [/CrOS/, 'ChromeOS'],
     [/Mac OS X/, 'macOS'], [/Linux/, 'Linux']].find(([re]) => re.test(ua));
