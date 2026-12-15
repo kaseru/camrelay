@@ -270,6 +270,12 @@ export function header(title, { backTo, actions = [] } = {}) {
 
 // ------------------------------------------------------------------ auth screens
 
+// "camrelay 0.2.10": product name and version number, the same in every language.
+function versionLine(cls) {
+  const v = state.info && state.info.version;
+  return v ? h(`p.${cls}.muted.small`, `camrelay ${v}`) : null; // i18n-ok
+}
+
 function authCard(title, desc, form) {
   return h('main.auth',
     h('div.auth-top', langSwitch(changeLang)),
@@ -277,7 +283,8 @@ function authCard(title, desc, form) {
       h('div.auth-brand', h('span.brand-mark', icon('camera')), h('span.brand-name', 'camrelay')),
       h('h1.auth-title', title),
       desc ? h('p.muted', desc) : null,
-      form));
+      form),
+    versionLine('auth-version'));
 }
 
 function loginView() {
@@ -375,7 +382,8 @@ function accountSheet() {
             location.hash = '#/';
             route();
           },
-        }))),
+        })),
+      versionLine('sheet-version')),
   });
 }
 
