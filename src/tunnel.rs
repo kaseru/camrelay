@@ -181,13 +181,16 @@ pub async fn run(app: Arc<App>) {
             t.error.clear();
         });
         log!("tunnel: connecting to Cloudflare");
+        let live = Arc::new(Liveness::default());
         let on_connected = app.clone();
         let on_config = app.clone();
+        let (live_connected, live_config) = (live.clone(), live.clone());
         let options = EdgeOptions {
             transport: Transport::H2,
             // IPv4 like cloudflared's default: many home networks and routers have no IPv6 route.
             edge_ip_version: Some("4".into()),
             on_connected: Some(Arc::new(move || {
+                live_connected.reset();
                 let first = on_connected.tunnel_state().status != "connected";
                 on_connected.update_tunnel(|t| {
                     t.status = "connected";
@@ -198,6 +201,7 @@ pub async fn run(app: Arc<App>) {
                 }
             })),
             on_remote_configuration: Some(Arc::new(move |c: libcfd::RemoteConfiguration| {
+                live_config.heard();
                 // Cloudflare re-sends the configuration every few seconds: log only changes.
                 if on_config.tunnel_state().hostnames != c.hostnames {
                     log!("tunnel: public hostnames {:?}", c.hostnames);
@@ -216,6 +220,13 @@ pub async fn run(app: Arc<App>) {
                 // libcfd doubles its retry delay without a cap: after a long outage (firewall,
                 // no Internet) the next attempt can be hours away. Start over with a fresh counter.
                 log!("tunnel: not connected for {} s, starting over", STUCK_AFTER.as_secs());
+                continue;
+            }
+            _ = silent(&app, &live) => {
+                // The connection died without a FIN/RST (modem or ISP dropped the NAT entry, WAN
+                // address changed). Only the edge sends on an idle tunnel, so the socket here stays
+                // "established" forever while Cloudflare answers 1033. Drop it and dial again.
+                log!("tunnel: nothing from Cloudflare for {} s, reconnecting", SILENT_AFTER.as_secs());
                 continue;
             }
         };
@@ -263,6 +274,47 @@ async fn stuck(app: &App) {
         if app.tunnel_state().status == "connected" {
             down_since = tokio::time::Instant::now();
         } else if down_since.elapsed() >= STUCK_AFTER {
+            return;
+        }
+    }
+}
+
+/// How long a connected tunnel may go without a configuration push before it counts as dead.
+/// Cloudflare re-sends the configuration every 10 s on a healthy connection.
+const SILENT_AFTER: Duration = Duration::from_secs(45);
+
+/// Tracks the edge's periodic configuration pushes on the current connection. libcfd answers the
+/// edge's HTTP/2 PINGs itself but never sends its own and sets no TCP keepalive, so these pushes
+/// are the only sign of life the server can see.
+#[derive(Default)]
+struct Liveness {
+    inner: std::sync::Mutex<(Option<tokio::time::Instant>, u32)>,
+}
+
+impl Liveness {
+    /// A new edge connection registered: forget the previous one's pushes.
+    fn reset(&self) {
+        *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = (Some(tokio::time::Instant::now()), 0);
+    }
+
+    fn heard(&self) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        *g = (Some(tokio::time::Instant::now()), g.1.saturating_add(1));
+    }
+
+    /// True once pushes have been arriving on this connection and then stopped for `after`.
+    /// Needs two pushes first, so a tunnel whose edge never re-sends is never torn down.
+    fn is_silent(&self, after: Duration) -> bool {
+        let (last, count) = *self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        count >= 2 && last.is_some_and(|t| t.elapsed() >= after)
+    }
+}
+
+/// Resolves once a connected tunnel has heard nothing from Cloudflare for `SILENT_AFTER`.
+async fn silent(app: &App, live: &Liveness) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        if app.tunnel_state().status == "connected" && live.is_silent(SILENT_AFTER) {
             return;
         }
     }
@@ -411,6 +463,20 @@ mod tests {
         let r = to_request(&req(&[]), vec![]);
         assert_eq!(r.client_ip(&none), IpAddr::V4(Ipv4Addr::UNSPECIFIED));
         assert_eq!(r.path, "/api/me");
+    }
+
+    #[test]
+    fn liveness_needs_pushes_before_it_can_go_silent() {
+        let live = Liveness::default();
+        assert!(!live.is_silent(Duration::ZERO), "nothing heard yet");
+        live.reset();
+        live.heard();
+        assert!(!live.is_silent(Duration::ZERO), "one push is not a rhythm");
+        live.heard();
+        assert!(live.is_silent(Duration::ZERO));
+        assert!(!live.is_silent(Duration::from_secs(3600)));
+        live.reset();
+        assert!(!live.is_silent(Duration::ZERO), "a new connection starts over");
     }
 
     #[test]
