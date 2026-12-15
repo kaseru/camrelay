@@ -1,12 +1,13 @@
 [package]
 name = "camrelay"
-version = "0.2.12"
+version = "0.2.13"
 edition = "2024"
 description = "Ultra-light relay from Dahua NVRs to phone browsers"
 license = "MIT"
 
 [dependencies]
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }
 bytes = { version = "1", default-features = false }
 getrandom = "0.4.4"
 http = "1"
@@ -33,3 +34,13 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# The tunnel's AES-GCM (see src/softaes.rs) runs on every byte sent: full speed, not size.
+[profile.release.package.aes]
+opt-level = 3
+[profile.release.package.ghash]
+opt-level = 3
+[profile.release.package.polyval]
+opt-level = 3
+[profile.release.package.aes-gcm]
+opt-level = 3

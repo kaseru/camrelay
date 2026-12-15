@@ -8,6 +8,7 @@ mod hub;
 mod live;
 mod record;
 mod rtsp;
+mod softaes;
 mod store;
 mod tunnel;
 mod util;
@@ -197,25 +198,31 @@ async fn shutdown_signal() {
 /// Encryption throughput of this CPU. Everything sent through a Cloudflare Tunnel is encrypted once
 /// per viewer, so this is the ceiling for video leaving this machine that way.
 fn bench() {
-    use ring::aead::{AES_128_GCM, Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
+    use aes_gcm::aead::{AeadInPlace, KeyInit};
+    use ring::aead::{AES_128_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+    println!("camrelay {VERSION} ({}): AES-128-GCM speed, 16 KB records", arch());
+    println!("  the Cloudflare edge only accepts AES-GCM; tunnel uses {}", tunnel::tunnel_cipher());
+    let ring_key = LessSafeKey::new(UnboundKey::new(&AES_128_GCM, &[7; 16]).expect("key"));
+    let soft = aes_gcm::Aes128Gcm::new(&[7u8; 16].into());
+    let impls: [(&str, &dyn Fn(&mut [u8], [u8; 12])); 2] = [
+        ("ring", &|b, n| {
+            let _ = ring_key.seal_in_place_separate_tag(Nonce::assume_unique_for_key(n), Aad::empty(), b);
+        }),
+        ("RustCrypto aes-gcm", &|b, n| {
+            let _ = soft.encrypt_in_place_detached(&n.into(), b"", b);
+        }),
+    ];
     let mut buf = vec![0u8; 16 * 1024];
-    println!("camrelay {VERSION} ({}): encryption speed, 16 KB records", arch());
-    println!("  tunnel uses: {}", tunnel::preferred_cipher());
-    for (name, alg) in [("ChaCha20-Poly1305", &CHACHA20_POLY1305), ("AES-128-GCM", &AES_128_GCM)] {
-        let key = LessSafeKey::new(UnboundKey::new(alg, &vec![7u8; alg.key_len()]).expect("key"));
+    for (name, seal) in impls {
         let start = std::time::Instant::now();
-        let mut bytes = 0u64;
         let mut n: u64 = 0;
         while start.elapsed() < std::time::Duration::from_secs(2) {
             let mut nonce = [0u8; 12];
             nonce[4..].copy_from_slice(&n.to_be_bytes());
             n += 1;
-            let _tag = key
-                .seal_in_place_separate_tag(Nonce::assume_unique_for_key(nonce), Aad::empty(), &mut buf)
-                .expect("seal");
-            bytes += buf.len() as u64;
+            seal(&mut buf, nonce);
         }
-        let mbps = bytes as f64 * 8.0 / start.elapsed().as_secs_f64() / 1e6;
-        println!("  {name:<18} {mbps:8.1} Mbit/s  (~{:.0} sub streams at 0.5 Mbit/s)", mbps / 0.5);
+        let mbps = (n * buf.len() as u64) as f64 * 8.0 / start.elapsed().as_secs_f64() / 1e6;
+        println!("  {name:<20} {mbps:8.1} Mbit/s  (~{:.0} sub streams at 0.5 Mbit/s)", mbps / 0.5);
     }
 }

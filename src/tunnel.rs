@@ -18,23 +18,17 @@ use crate::log;
 
 const MAX_BODY: u64 = 64 * 1024;
 
-/// Prefer ChaCha20-Poly1305 on CPUs without AES instructions (MIPS, 32-bit ARM): it is several
-/// times faster there. x86_64 and aarch64 keep AES-GCM first.
+/// The Cloudflare edge only speaks TLS 1.3 with AES-GCM (offering ChaCha20 first changes nothing,
+/// ChaCha20 alone is refused). On CPUs without AES instructions (MIPS, 32-bit ARM, some low-end
+/// x86) AES-128-GCM comes from RustCrypto instead of ring: see `softaes`.
 pub fn install_crypto() {
     // Deprecated only because ring lacks post-quantum key exchange; libcfd is built on ring anyway,
     // and aws-lc (which has it) does not build for MIPS.
     #[allow(deprecated)]
     let mut provider = rustls::crypto::ring::default_provider();
     if !has_aes_instructions() {
-        use rustls::CipherSuite::*;
-        provider.cipher_suites.sort_by_key(|s| {
-            !matches!(
-                s.suite(),
-                TLS13_CHACHA20_POLY1305_SHA256
-                    | TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
-                    | TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
-            )
-        });
+        provider.cipher_suites.retain(|s| s.suite() != rustls::CipherSuite::TLS13_AES_128_GCM_SHA256);
+        provider.cipher_suites.insert(0, crate::softaes::tls13_aes_128_gcm());
     }
     let _ = provider.install_default();
 }
@@ -122,7 +116,7 @@ fn should_log(msg: &str) -> bool {
 }
 
 /// AES-GCM is only fast with hardware AES. Many low-end x86 CPUs (e.g. Celeron J1800) and all MIPS
-/// routers lack it; there ChaCha20 is several times faster (see `camrelay bench`).
+/// routers lack it.
 fn has_aes_instructions() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
@@ -138,13 +132,9 @@ fn has_aes_instructions() -> bool {
     }
 }
 
-/// Cipher the tunnel offers first on this machine (shown by `camrelay bench`).
-pub fn preferred_cipher() -> &'static str {
-    if has_aes_instructions() {
-        "AES-128-GCM (CPU has AES instructions)"
-    } else {
-        "ChaCha20-Poly1305 (no AES instructions)"
-    }
+/// AES-GCM implementation the tunnel uses on this machine (shown by `camrelay bench`).
+pub fn tunnel_cipher() -> &'static str {
+    if has_aes_instructions() { "ring (CPU has AES instructions)" } else { "RustCrypto aes-gcm (no AES instructions)" }
 }
 
 /// Check a token without connecting.

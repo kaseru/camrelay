@@ -72,7 +72,7 @@ camrelay has a Cloudflare Tunnel client built in (via [libcfd](https://github.co
 4. In the tunnel's **Routes** tab: *Add route* › *Published application*: a subdomain, your domain, and Service URL `http://localhost:8080` (camrelay answers it in-process; the URL is not dialed).
 5. Open `https://cam.example.com`.
 
-Everything leaving through the tunnel is encrypted once per viewer. Run `camrelay bench` on the device to see how much it can carry (it prints Mbit/s and an estimate of sub streams). On CPUs without AES instructions (MIPS, 32-bit ARM) camrelay prefers ChaCha20-Poly1305 automatically.
+Everything leaving through the tunnel is encrypted once per viewer. Run `camrelay bench` on the device to see how much it can carry (it prints Mbit/s and an estimate of sub streams). The Cloudflare edge only accepts AES-GCM. On CPUs without AES instructions (MIPS, 32-bit ARM) camrelay uses a faster software AES-GCM for the tunnel automatically (about 1.8x on a Xiaomi R3); even so, main streams through the tunnel are heavy for such routers, so prefer sub streams there.
 
 You can still use an external `cloudflared` or reverse proxy instead: a proxy on the same machine (127.0.0.1) is always trusted for the visitor's IP; add others with `--trust-proxy`. Never port-forward straight to camrelay or to the NVR.
 
