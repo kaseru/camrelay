@@ -90,8 +90,10 @@ export function t(key, vars) {
 }
 
 async function loadLang(l) {
-  if (!dicts[l]) dicts[l] = await (await fetch(`/i18n/${l}.json`)).json();
-  if (l !== 'en' && !dicts.en) dicts.en = await (await fetch('/i18n/en.json')).json();
+  // Relative to this script, i.e. this version's texts (see src/web.rs).
+  const url = (code) => new URL(`./i18n/${code}.json`, import.meta.url);
+  if (!dicts[l]) dicts[l] = await (await fetch(url(l))).json();
+  if (l !== 'en' && !dicts.en) dicts.en = await (await fetch(url('en'))).json();
   lang = l;
   document.documentElement.lang = l;
 }
