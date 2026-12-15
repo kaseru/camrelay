@@ -18,15 +18,18 @@ use crate::log;
 
 const MAX_BODY: u64 = 64 * 1024;
 
-/// The Cloudflare edge only speaks TLS 1.3 with AES-GCM (offering ChaCha20 first changes nothing,
-/// ChaCha20 alone is refused). On CPUs without AES instructions (MIPS, 32-bit ARM, some low-end
-/// x86) AES-128-GCM comes from RustCrypto instead of ring: see `softaes`.
+/// The Cloudflare edge only speaks TLS 1.3 with AES-GCM (h2 and QUIC; ChaCha20 is refused), so
+/// AES-GCM speed decides how much the tunnel can carry. ring has assembly for it on x86, x86_64,
+/// ARMv7 and AArch64. On MIPS it has none, so there AES-128-GCM comes from OpenSSL's MIPS code
+/// instead: see `softaes`.
 pub fn install_crypto() {
     // Deprecated only because ring lacks post-quantum key exchange; libcfd is built on ring anyway,
     // and aws-lc (which has it) does not build for MIPS.
     #[allow(deprecated)]
+    #[allow(unused_mut)]
     let mut provider = rustls::crypto::ring::default_provider();
-    if !has_aes_instructions() {
+    #[cfg(target_arch = "mips")]
+    {
         provider.cipher_suites.retain(|s| s.suite() != rustls::CipherSuite::TLS13_AES_128_GCM_SHA256);
         provider.cipher_suites.insert(0, crate::softaes::tls13_aes_128_gcm());
     }
@@ -115,26 +118,9 @@ fn should_log(msg: &str) -> bool {
     true
 }
 
-/// AES-GCM is only fast with hardware AES. Many low-end x86 CPUs (e.g. Celeron J1800) and all MIPS
-/// routers lack it.
-fn has_aes_instructions() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    {
-        std::arch::is_x86_feature_detected!("aes") && std::arch::is_x86_feature_detected!("pclmulqdq")
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        std::arch::is_aarch64_feature_detected!("aes")
-    }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    {
-        false
-    }
-}
-
 /// AES-GCM implementation the tunnel uses on this machine (shown by `camrelay bench`).
 pub fn tunnel_cipher() -> &'static str {
-    if has_aes_instructions() { "ring (CPU has AES instructions)" } else { "RustCrypto aes-gcm (no AES instructions)" }
+    if cfg!(target_arch = "mips") { "OpenSSL's MIPS AES-GCM" } else { "ring" }
 }
 
 /// Check a token without connecting.

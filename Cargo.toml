@@ -1,13 +1,12 @@
 [package]
 name = "camrelay"
-version = "0.2.13"
+version = "0.2.14"
 edition = "2024"
 description = "Ultra-light relay from Dahua NVRs to phone browsers"
 license = "MIT"
 
 [dependencies]
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
-aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }
 bytes = { version = "1", default-features = false }
 getrandom = "0.4.4"
 http = "1"
@@ -22,6 +21,13 @@ tokio = { version = "1", default-features = false, features = ["rt", "net", "tim
 tokio-util = { version = "0.7", default-features = false, features = ["compat"] }
 tracing = { version = "0.1", default-features = false }
 
+[dev-dependencies]
+# Stands in for OpenSSL's MIPS AES in the unit tests of src/softaes.rs on the development machine.
+aes = "0.8"
+
+[build-dependencies]
+cc = "1"
+
 [features]
 # Development only: CAMRELAY_QUICK_TUNNEL=1 opens a temporary trycloudflare.com tunnel (no account),
 # used to test the built-in tunnel end to end. Not part of release builds.
@@ -35,12 +41,3 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
-# The tunnel's AES-GCM (see src/softaes.rs) runs on every byte sent: full speed, not size.
-[profile.release.package.aes]
-opt-level = 3
-[profile.release.package.ghash]
-opt-level = 3
-[profile.release.package.polyval]
-opt-level = 3
-[profile.release.package.aes-gcm]
-opt-level = 3

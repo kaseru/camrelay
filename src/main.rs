@@ -8,6 +8,7 @@ mod hub;
 mod live;
 mod record;
 mod rtsp;
+#[cfg(any(target_arch = "mips", test))]
 mod softaes;
 mod store;
 mod tunnel;
@@ -198,20 +199,27 @@ async fn shutdown_signal() {
 /// Encryption throughput of this CPU. Everything sent through a Cloudflare Tunnel is encrypted once
 /// per viewer, so this is the ceiling for video leaving this machine that way.
 fn bench() {
-    use aes_gcm::aead::{AeadInPlace, KeyInit};
     use ring::aead::{AES_128_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
     println!("camrelay {VERSION} ({}): AES-128-GCM speed, 16 KB records", arch());
-    println!("  the Cloudflare edge only accepts AES-GCM; tunnel uses {}", tunnel::tunnel_cipher());
+    println!("  the Cloudflare edge only accepts AES-GCM; the tunnel uses {}", tunnel::tunnel_cipher());
     let ring_key = LessSafeKey::new(UnboundKey::new(&AES_128_GCM, &[7; 16]).expect("key"));
-    let soft = aes_gcm::Aes128Gcm::new(&[7u8; 16].into());
-    let impls: [(&str, &dyn Fn(&mut [u8], [u8; 12])); 2] = [
-        ("ring", &|b, n| {
+    #[cfg_attr(not(target_arch = "mips"), allow(unused_mut))]
+    let mut impls: Vec<(&str, Box<dyn Fn(&mut [u8], [u8; 12])>)> = vec![(
+        "ring",
+        Box::new(move |b, n| {
             let _ = ring_key.seal_in_place_separate_tag(Nonce::assume_unique_for_key(n), Aad::empty(), b);
         }),
-        ("RustCrypto aes-gcm", &|b, n| {
-            let _ = soft.encrypt_in_place_detached(&n.into(), b"", b);
-        }),
-    ];
+    )];
+    #[cfg(target_arch = "mips")]
+    {
+        let gcm = softaes::Gcm::new(&[7; 16]);
+        impls.push((
+            "OpenSSL (MIPS)",
+            Box::new(move |b, n| {
+                let _ = gcm.seal(&n, &[], b);
+            }),
+        ));
+    }
     let mut buf = vec![0u8; 16 * 1024];
     for (name, seal) in impls {
         let start = std::time::Instant::now();
@@ -223,6 +231,6 @@ fn bench() {
             seal(&mut buf, nonce);
         }
         let mbps = (n * buf.len() as u64) as f64 * 8.0 / start.elapsed().as_secs_f64() / 1e6;
-        println!("  {name:<20} {mbps:8.1} Mbit/s  (~{:.0} sub streams at 0.5 Mbit/s)", mbps / 0.5);
+        println!("  {name:<16} {mbps:8.1} Mbit/s  (~{:.0} sub streams at 0.5 Mbit/s)", mbps / 0.5);
     }
 }

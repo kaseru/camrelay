@@ -72,7 +72,7 @@ camrelay has a Cloudflare Tunnel client built in (via [libcfd](https://github.co
 4. In the tunnel's **Routes** tab: *Add route* › *Published application*: a subdomain, your domain, and Service URL `http://localhost:8080` (camrelay answers it in-process; the URL is not dialed).
 5. Open `https://cam.example.com`.
 
-Everything leaving through the tunnel is encrypted once per viewer. Run `camrelay bench` on the device to see how much it can carry (it prints Mbit/s and an estimate of sub streams). The Cloudflare edge only accepts AES-GCM. On CPUs without AES instructions (MIPS, 32-bit ARM) camrelay uses a faster software AES-GCM for the tunnel automatically (about 1.8x on a Xiaomi R3); even so, main streams through the tunnel are heavy for such routers, so prefer sub streams there.
+Everything leaving through the tunnel is encrypted once per viewer. Run `camrelay bench` on the device to see how much it can carry (it prints Mbit/s and an estimate of sub streams). The Cloudflare edge only accepts AES-GCM. On MIPS routers camrelay uses OpenSSL's MIPS AES-GCM for the tunnel (about 3x ring there; on a Xiaomi R3, three H.265 main streams through the tunnel take about 36% CPU). Main streams through the tunnel are still heavy for such routers, so prefer sub streams there. Other CPUs use ring, which has fast AES-GCM code for them.
 
 You can still use an external `cloudflared` or reverse proxy instead: a proxy on the same machine (127.0.0.1) is always trusted for the visitor's IP; add others with `--trust-proxy`. Never port-forward straight to camrelay or to the NVR.
 
@@ -145,8 +145,12 @@ camrelay có sẵn Cloudflare Tunnel bên trong, không cần cài `cloudflared`
 4. Trong tab **Routes** của tunnel: *Add route* › *Published application*: nhập subdomain, chọn tên miền, *Service URL* điền `http://localhost:8080`.
 5. Mở `https://cam.tenmien.com`.
 
-Mọi dữ liệu ra tunnel được mã hoá, mỗi người xem một lần. Chạy `camrelay bench` trên máy để biết máy chở được bao nhiêu (in ra Mbit/s và số luồng phụ ước tính).
+Mọi dữ liệu ra tunnel được mã hoá, mỗi người xem một lần. Chạy `camrelay bench` trên máy để biết máy chở được bao nhiêu (in ra Mbit/s và số luồng phụ ước tính). Cloudflare chỉ nhận AES-GCM. Trên router MIPS, camrelay dùng AES-GCM của OpenSSL viết riêng cho MIPS (nhanh khoảng 3 lần ring; trên Xiaomi R3, 3 luồng chính H.265 qua tunnel tốn khoảng 36% CPU). Luồng chính qua tunnel vẫn nặng với các router này, nên dùng luồng phụ.
 
 ### Số đo
 
 Xem bảng ở phần tiếng Anh. Số đo trên Xiaomi R3 cần chạy thử trên máy thật (giai đoạn 7 của plan).
+
+## Third-party code
+
+`vendor/openssl/` holds AES (MIPS assembly) and GHASH code from OpenSSL 3.5.5, used only in MIPS builds, under the Apache License 2.0 (`vendor/openssl/LICENSE.txt`).
