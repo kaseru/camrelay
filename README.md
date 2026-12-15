@@ -37,7 +37,7 @@ wget -qO- https://github.com/kaseru/camrelay/releases/latest/download/install.sh
 The script picks the binary for your CPU, checks its SHA-256, installs it as a service, starts it and enables it on boot (it restarts by itself if it crashes). Settings live in `/etc/camrelay/` (on OpenWrt also added to `/etc/sysupgrade.conf`).
 
 - Listens on all addresses on Debian, and only on the LAN IP on OpenWrt. Pass an IP as the second argument to change it: `sh -s -- 8080 127.0.0.1`.
-- Run the same command again to upgrade (settings are kept). Pin a version with `CAMRELAY_VERSION=v0.1.0`.
+- Upgrade: in the admin page, Status › Software version › **Update** (downloads the release for your CPU, checks its SHA-256, restarts). Or run the install command again, without a port it keeps the current address; settings are kept either way. Pin a version with `CAMRELAY_VERSION=v0.1.0`.
 - Remove: `sh install.sh uninstall` (add `--purge` to also delete settings).
 - Logs: `journalctl -u camrelay -f` (Debian) or `logread -e camrelay` (OpenWrt).
 - On OpenWrt without HTTPS support: `opkg update && opkg install ca-bundle libustream-mbedtls` first.
@@ -124,7 +124,7 @@ wget -qO- https://github.com/kaseru/camrelay/releases/latest/download/install.sh
 Script tự chọn bản đúng loại máy, kiểm mã SHA-256, cài thành dịch vụ, chạy ngay và **tự khởi động cùng máy** (chết thì tự chạy lại). Cấu hình nằm ở `/etc/camrelay/` (trên OpenWrt được giữ khi nâng cấp firmware).
 
 - Debian nghe mọi địa chỉ; OpenWrt chỉ nghe IP LAN của router. Muốn đổi thì thêm IP: `sh -s -- 8080 127.0.0.1`.
-- Chạy lại đúng lệnh trên để nâng cấp (giữ nguyên cấu hình).
+- Nâng cấp: trong trang quản trị, Trạng thái › Phiên bản phần mềm › **Cập nhật** (tự tải bản đúng loại máy, kiểm SHA-256, khởi động lại). Hoặc chạy lại lệnh cài, không ghi cổng thì giữ nguyên địa chỉ đang dùng; cấu hình luôn được giữ.
 - Gỡ: `sh install.sh uninstall` (thêm `--purge` để xoá luôn cấu hình).
 - Xem log: `journalctl -u camrelay -f` (Debian) hoặc `logread -e camrelay` (OpenWrt).
 

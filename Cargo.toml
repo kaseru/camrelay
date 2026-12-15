@@ -1,6 +1,6 @@
 [package]
 name = "camrelay"
-version = "0.2.14"
+version = "0.2.15"
 edition = "2024"
 description = "Ultra-light relay from Dahua NVRs to phone browsers"
 license = "MIT"
@@ -18,8 +18,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1_smol = "1.0.1"
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "io-util", "sync", "macros", "signal", "fs"] }
+tokio-rustls = { version = "0.26", default-features = false }
 tokio-util = { version = "0.7", default-features = false, features = ["compat"] }
 tracing = { version = "0.1", default-features = false }
+webpki-roots = "1"
 
 [dev-dependencies]
 # Stands in for OpenSSL's MIPS AES in the unit tests of src/softaes.rs on the development machine.

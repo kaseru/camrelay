@@ -474,6 +474,14 @@ async fn admin(app: &Arc<App>, me: &User, req: &Request) -> Reply {
         },
         ("POST", ["settings"]) => save_settings(app, req),
         ("POST", ["tunnel"]) => save_tunnel(app, req),
+        ("POST", ["update", "check"]) => {
+            crate::update::check(app).await;
+            ok(json!({ "update": update_json(app) }))
+        }
+        ("POST", ["update", "install"]) => match crate::update::start(app) {
+            Ok(()) => ok(json!({ "update": update_json(app) })),
+            Err(code) => err(409, code),
+        },
         _ => err(404, "not_found"),
     }
 }
@@ -533,10 +541,27 @@ fn admin_state(app: &App) -> Reply {
             "rss_kb": crate::util::rss_kb(),
             "uptime": app.started.elapsed().as_secs(),
             "version": env!("CARGO_PKG_VERSION"),
+            "update": update_json(app),
         },
         "log": app.auth.log_lines(),
         "tunnel": tunnel_json(app),
     }))
+}
+
+fn update_json(app: &App) -> Value {
+    let st = crate::update::state(app);
+    let available = st.latest.as_deref().is_some_and(crate::update::is_newer);
+    json!({
+        "current": env!("CARGO_PKG_VERSION"),
+        "latest": st.latest,
+        "available": available,
+        "checked_at": st.checked_at,
+        "check_error": st.check_error,
+        "state": st.state,
+        "error": st.error,
+        "mode": crate::update::mode(&app.opts.config_dir),
+        "command": crate::update::MANUAL_COMMAND,
+    })
 }
 
 #[derive(Deserialize)]

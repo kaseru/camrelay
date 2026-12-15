@@ -43,6 +43,11 @@ export async function adminView(tab) {
     render(body, rerender);
   };
   render(body, rerender);
+  const updated = sessionStorage.getItem('camrelay-updated');
+  if (updated) {
+    sessionStorage.removeItem('camrelay-updated');
+    toast(t('update.done', { v: updated }));
+  }
   // Live status: refresh every 5 s while an admin page with status is open.
   if (tab === 'status' || tab === 'nvrs' || tab === 'remote') {
     pollTimer = setInterval(() => {
@@ -501,12 +506,18 @@ function fmtTime(ts) {
 
 function renderStatus(body, rerender) {
   const s = data.status;
+  // `version` exists in every release (older ones have no `update` block).
+  if (updatingFrom && s.version !== updatingFrom) {
+    updatingFrom = null;
+    sessionStorage.setItem('camrelay-updated', s.version);
+    location.reload();
+    return;
+  }
   const camName = (id) => (data.cameras.find((c) => c.id === id) || {}).name || `#${id}`;
   const stats = h('div.stats',
     h('div.stat', h('span.stat-label', t('status.streams')), h('span.stat-value', `${s.active} / ${s.max}`)),
     h('div.stat', h('span.stat-label', t('status.memory')), h('span.stat-value', s.rss_kb ? `${(s.rss_kb / 1024).toFixed(1)} MB` : '–')),
-    h('div.stat', h('span.stat-label', t('status.uptime')), h('span.stat-value', fmtUptime(s.uptime))),
-    h('div.stat', h('span.stat-label', t('status.version')), h('span.stat-value', s.version)));
+    h('div.stat', h('span.stat-label', t('status.uptime')), h('span.stat-value', fmtUptime(s.uptime))));
 
   const streams = s.streams.length
     ? h('div.list', s.streams.map((x) => h('div.row',
@@ -548,10 +559,114 @@ function renderStatus(body, rerender) {
 
   body.replaceChildren(h('div.stack-lg',
     stats,
+    s.update ? updatePanel(s.update, rerender) : null,
     section(t('status.active_streams'), null, null, streams),
     section(t('status.nvrs'), null, null, nvrs),
     section(t('status.limits'), null, null, limit),
     section(t('status.login_log'), t('status.login_log_desc'), null, log)));
+}
+
+// ------------------------------------------------------------------ software update
+
+// Version that was running when "Update" was pressed: once the server answers with another one,
+// the new version is up and the page reloads to get its web files.
+let updatingFrom = null;
+const UPDATE_BUSY = ['downloading', 'installing', 'restarting', 'requested'];
+
+function updatePanel(u, rerender) {
+  const busy = UPDATE_BUSY.includes(u.state);
+  let state;
+  if (u.state === 'downloading') state = badge(t('update.downloading', { v: u.latest }), 'warning', true);
+  else if (u.state === 'installing') state = badge(t('update.installing'), 'warning', true);
+  else if (busy) state = badge(t('update.restarting'), 'warning', true);
+  else if (u.state === 'error') state = badge(t('update.failed'), 'danger', true);
+  else if (u.available) state = badge(t('update.available', { v: u.latest }), 'accent', true);
+  else if (u.latest) state = badge(t('update.up_to_date'), 'success', true);
+  else state = badge(t(u.check_error ? 'update.check_failed' : 'update.not_checked'), 'neutral', true);
+
+  const sub = [];
+  if (busy) sub.push(h('span', t('update.busy_hint')));
+  else if (u.check_error && !u.latest) sub.push(h('span', t('update.check_failed_hint')));
+  else if (u.checked_at) sub.push(h('span', t('update.checked_at', { time: fmtTime(u.checked_at) })));
+
+  const check = button(t('update.check'), {
+    icon: 'refresh',
+    disabled: busy || u.state === 'checking',
+    onclick: async () => {
+      setBusy(check, true, t('update.checking'));
+      try {
+        const r = await api('/api/admin/update/check', {});
+        if (r.update.check_error && !r.update.latest) toast(t('update.check_failed_hint'), 'error');
+        else if (!r.update.available) toast(t('update.up_to_date'));
+        await rerender();
+      } catch (err) {
+        setBusy(check, false);
+        toast(errText(err.code), 'error');
+      }
+    },
+  });
+
+  let action = check;
+  if (u.available && u.mode !== 'manual' && !busy) {
+    const install = button(t('update.install', { v: u.latest }), {
+      variant: 'primary',
+      icon: 'download',
+      onclick: async () => {
+        const ok = await confirmDialog({
+          title: t('update.confirm_title', { v: u.latest }),
+          description: t('update.confirm_desc'),
+          confirm: t('update.install', { v: u.latest }),
+          danger: false,
+        });
+        if (!ok) return;
+        setBusy(install, true, t('update.starting'));
+        try {
+          await api('/api/admin/update/install', {});
+          updatingFrom = u.current;
+          await rerender();
+        } catch (err) {
+          setBusy(install, false);
+          toast(errText(err.code), 'error');
+        }
+      },
+    });
+    action = install;
+  }
+
+  const row = h('div.row',
+    h('div.row-icon', icon('download')),
+    h('div.row-main',
+      h('div.row-title', h('span', `camrelay ${u.current}`), state),
+      sub.length ? h('div.row-sub', sub) : null),
+    h('div.row-actions', action));
+
+  const extra = [];
+  if (u.state === 'error' && u.error) {
+    extra.push(h('div.update-note', { role: 'alert' },
+      h('p.tunnel-error', t('update.failed_desc')),
+      h('p.mono.muted', u.error)));
+  }
+  if (u.available && u.mode === 'manual' && !busy) {
+    const cmd = h('code.update-code', { 'aria-label': t('update.manual_cmd') }, u.command);
+    const copy = button(t('update.copy'), {
+      icon: 'copy',
+      onclick: async () => {
+        try {
+          await navigator.clipboard.writeText(u.command);
+        } catch (_) {
+          // Plain http (no clipboard API): select it so Ctrl+C / long-press works.
+          window.getSelection().selectAllChildren(cmd);
+          if (!document.execCommand('copy')) return;
+        }
+        toast(t('update.copied'));
+      },
+    });
+    extra.push(h('div.update-note',
+      h('p.small', t('update.manual_desc')),
+      h('div.update-cmd', cmd, copy)));
+  }
+
+  return section(t('update.title'), null, null, h('div', h('div.list', row), extra));
 }
 
 // ------------------------------------------------------------------ remote access (Cloudflare Tunnel)

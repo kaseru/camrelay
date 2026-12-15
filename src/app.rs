@@ -15,6 +15,8 @@ use crate::util::unix_now;
 pub struct Opts {
     pub trusted_proxies: Vec<IpAddr>,
     pub max_streams_override: Option<u32>,
+    /// Directory of the config file (the update helper's request/result files live there).
+    pub config_dir: std::path::PathBuf,
 }
 
 #[derive(Serialize, Clone)]
@@ -37,6 +39,10 @@ pub struct App {
     pub tunnel: Mutex<TunnelState>,
     /// Wakes the tunnel task when the token changes.
     pub tunnel_changed: tokio::sync::Notify,
+    pub update: Mutex<crate::update::UpdateState>,
+    pub started_unix: u64,
+    /// Ends `serve` (after an update replaced the binary; the service manager restarts it).
+    pub exit: tokio::sync::Notify,
 }
 
 #[derive(Serialize, Clone, Default)]
@@ -82,6 +88,9 @@ impl App {
             cam_codecs: Mutex::new(HashMap::new()),
             tunnel: Mutex::new(TunnelState { status: "off", ..Default::default() }),
             tunnel_changed: tokio::sync::Notify::new(),
+            update: Mutex::new(crate::update::UpdateState { state: "idle", ..Default::default() }),
+            started_unix: unix_now(),
+            exit: tokio::sync::Notify::new(),
         })
     }
 

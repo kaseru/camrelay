@@ -12,12 +12,13 @@ mod rtsp;
 mod softaes;
 mod store;
 mod tunnel;
+mod update;
 mod util;
 mod video;
 mod web;
 
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -27,6 +28,9 @@ USAGE:
   camrelay [serve] [OPTIONS]
   camrelay record <URL> [--secs N] [--out FILE] [--user U] [--pass P]
   camrelay bench        measure encryption speed (how much a Cloudflare Tunnel can carry here)
+  camrelay self-update [--config FILE]
+                        install the latest release and restart the service (run as root;
+                        install.sh sets this up so the admin page can trigger it)
   camrelay --version
 
 SERVE OPTIONS:
@@ -63,6 +67,7 @@ fn main() {
             Ok(())
         }
         Some("serve") => cmd_serve(&args[1..]),
+        Some("self-update") => cmd_self_update(&args[1..]),
         _ => cmd_serve(&args),
     };
     if let Err(e) = result {
@@ -162,7 +167,12 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
     }
     let addr: SocketAddr = listen.parse().map_err(|_| format!("bad --listen address {listen}"))?;
     let store = store::Store::open(&config)?;
-    let app = app::App::new(store, app::Opts { trusted_proxies: trusted, max_streams_override: max_streams });
+    let config_dir = config.parent().map(Path::to_path_buf).unwrap_or_default();
+    let config_dir = config_dir.canonicalize().unwrap_or(config_dir);
+    let app = app::App::new(
+        store,
+        app::Opts { trusted_proxies: trusted, max_streams_override: max_streams, config_dir },
+    );
 
     tunnel::install_crypto();
     runtime()?.block_on(async move {
@@ -173,12 +183,24 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         }
         tokio::spawn(app::monitor(app.clone()));
         tokio::spawn(tunnel::run(app.clone()));
+        tokio::spawn(update::run(app.clone()));
+        let exit = app.clone();
         tokio::select! {
             _ = http::serve(listener, app) => {}
+            _ = exit.exit.notified() => log!("exiting to start the new version"),
             _ = shutdown_signal() => log!("shutting down"),
         }
         Ok(())
     })
+}
+
+fn cmd_self_update(args: &[String]) -> Result<(), String> {
+    let mut config = PathBuf::from("/etc/camrelay/config.json");
+    let pos = parse_flags(args, &["config"], |_, v| config = PathBuf::from(v))?;
+    if let Some(p) = pos.first() {
+        return Err(format!("unexpected argument {p}\n\n{HELP}"));
+    }
+    update::self_update(config.parent().unwrap_or(Path::new(".")))
 }
 
 async fn shutdown_signal() {

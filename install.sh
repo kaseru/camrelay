@@ -4,7 +4,8 @@
 #   curl -fsSL https://github.com/kaseru/camrelay/releases/latest/download/install.sh | sh -s -- 8080
 #   wget -qO- https://github.com/kaseru/camrelay/releases/latest/download/install.sh | sh -s -- 8080   # OpenWrt
 #
-# Usage: install.sh [PORT] [LISTEN_IP]     install or upgrade (config is kept)
+# Usage: install.sh [PORT] [LISTEN_IP]     install or upgrade (config is kept; without PORT an
+#                                          existing install keeps its address, new ones use 8080)
 #        install.sh uninstall [--purge]    remove (keeps /etc/camrelay unless --purge)
 # Env:   CAMRELAY_VERSION=v0.1.0           pin a release (default: latest)
 #        CAMRELAY_BASE_URL=http://...      download from a mirror / local server instead of GitHub
@@ -107,8 +108,31 @@ MemoryMax=256M
 [Install]
 WantedBy=multi-user.target
 EOF
+	# "Update" on the admin page: the service is sandboxed and cannot replace its own binary, so it
+	# creates $CONF_DIR/update-request and this root helper runs `camrelay self-update` (which downloads
+	# and checks the release itself, then restarts the service).
+	cat >/etc/systemd/system/camrelay-update.path <<EOF
+[Unit]
+Description=camrelay - watch for update requests from the admin page
+
+[Path]
+PathExists=$CONF_DIR/update-request
+
+[Install]
+WantedBy=multi-user.target
+EOF
+	cat >/etc/systemd/system/camrelay-update.service <<EOF
+[Unit]
+Description=camrelay - install the latest release
+
+[Service]
+Type=oneshot
+ExecStart=$BIN self-update --config $CONF_DIR/config.json
+EOF
+	rm -f "$CONF_DIR/update-request"
 	systemctl daemon-reload
 	systemctl enable camrelay >/dev/null 2>&1
+	systemctl enable --now camrelay-update.path >/dev/null 2>&1 || say "warning: update helper not enabled"
 	systemctl restart camrelay
 }
 
@@ -143,8 +167,10 @@ EOF
 if [ "${1:-}" = uninstall ]; then
 	stop_service
 	if [ "$INIT" = systemd ]; then
+		systemctl disable --now camrelay-update.path 2>/dev/null || true
 		systemctl disable camrelay 2>/dev/null || true
-		rm -f /etc/systemd/system/camrelay.service
+		rm -f /etc/systemd/system/camrelay.service /etc/systemd/system/camrelay-update.path \
+			/etc/systemd/system/camrelay-update.service
 		systemctl daemon-reload
 	else
 		/etc/init.d/camrelay disable 2>/dev/null || true
@@ -162,6 +188,15 @@ if [ "${1:-}" = uninstall ]; then
 fi
 
 # ---------------------------------------------------------------- arguments
+
+# Upgrade without arguments (e.g. from the admin page's instructions): keep the current address.
+if [ -z "${1:-}" ]; then
+	if [ "$INIT" = systemd ]; then UNIT=/etc/systemd/system/camrelay.service; else UNIT=/etc/init.d/camrelay; fi
+	OLD=$(sed -n 's/.* --listen \([^ ]*\) .*/\1/p' "$UNIT" 2>/dev/null | head -n 1)
+	case "$OLD" in
+		*:[0-9]*) set -- "${OLD##*:}" "${OLD%:*}" ;;
+	esac
+fi
 
 PORT="${1:-8080}"
 case "$PORT" in
