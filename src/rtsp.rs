@@ -14,6 +14,7 @@ use crate::util::{b64_decode, b64_encode, random_hex};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
+const READ_CHUNK: usize = 16 * 1024;
 const USER_AGENT: &str = concat!("camrelay/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Debug)]
@@ -251,15 +252,16 @@ impl<R: AsyncRead + Unpin> Reader<R> {
             self.buf.drain(..self.pos);
             self.pos = 0;
         }
-        let mut tmp = [0u8; 8192];
-        let n = match timeout(READ_TIMEOUT, self.r.read(&mut tmp)).await {
+        // Read straight into the buffer (no bounce copy), in big chunks: fewer syscalls when a
+        // main stream sends several Mbit/s.
+        self.buf.reserve(READ_CHUNK);
+        let n = match timeout(READ_TIMEOUT, self.r.read_buf(&mut self.buf)).await {
             Ok(r) => r?,
             Err(_) => return Err(Error::Io("no data for 10 s".into())),
         };
         if n == 0 {
             return Err(Error::Io("closed by device".into()));
         }
-        self.buf.extend_from_slice(&tmp[..n]);
         Ok(())
     }
 
@@ -324,7 +326,9 @@ impl Response {
 }
 
 enum Msg {
-    Data(u8, Vec<u8>),
+    /// Interleaved packet: channel, and where it sits in the reader buffer (valid until the
+    /// next read, so it is used in place instead of copied).
+    Data(u8, std::ops::Range<usize>),
     Response(Response),
     Ignored,
 }
@@ -338,9 +342,10 @@ async fn read_msg<R: AsyncRead + Unpin>(rd: &mut Reader<R>) -> Result<Msg> {
             let a = rd.avail();
             let ch = a[1];
             let len = usize::from(u16::from_be_bytes([a[2], a[3]]));
-            rd.pos += 4;
-            let data = rd.take(len).await?;
-            return Ok(Msg::Data(ch, data));
+            rd.need(4 + len).await?;
+            let start = rd.pos + 4;
+            rd.pos += 4 + len;
+            return Ok(Msg::Data(ch, start..start + len));
         }
         if !b.is_ascii_alphabetic() {
             rd.pos += 1; // resync on garbage
@@ -651,7 +656,7 @@ impl Session {
     }
 
     /// Next RTP packet of the video track. Sends keep-alives as needed.
-    pub async fn next_rtp(&mut self) -> Result<Vec<u8>> {
+    pub async fn next_rtp(&mut self) -> Result<&[u8]> {
         loop {
             if self.last_keepalive.elapsed() >= self.keepalive_every {
                 self.last_keepalive = Instant::now();
@@ -660,7 +665,7 @@ impl Session {
                 self.keepalive_cseq = self.send(method, &url, "").await?;
             }
             match read_msg(&mut self.rd).await? {
-                Msg::Data(0, p) => return Ok(p),
+                Msg::Data(0, r) => return Ok(&self.rd.buf[r]),
                 Msg::Data(..) | Msg::Ignored => {}
                 Msg::Response(r) => {
                     let rc: u32 = r.header("cseq").and_then(|v| v.parse().ok()).unwrap_or(0);

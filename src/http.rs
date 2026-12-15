@@ -4,6 +4,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use bytes::Buf;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
@@ -274,8 +275,12 @@ fn ws_frame(out: &mut Vec<u8>, opcode: u8, payload: &[u8]) {
 }
 
 fn ws_frame_append(out: &mut Vec<u8>, opcode: u8, payload: &[u8]) {
+    ws_frame_header(out, opcode, payload.len());
+    out.extend_from_slice(payload);
+}
+
+fn ws_frame_header(out: &mut Vec<u8>, opcode: u8, n: usize) {
     out.push(0x80 | opcode);
-    let n = payload.len();
     if n < 126 {
         out.push(n as u8);
     } else if n <= 0xffff {
@@ -285,7 +290,6 @@ fn ws_frame_append(out: &mut Vec<u8>, opcode: u8, payload: &[u8]) {
         out.push(127);
         out.extend_from_slice(&(n as u64).to_be_bytes());
     }
-    out.extend_from_slice(payload);
 }
 
 async fn websocket(sock: TcpStream, key: &str, viewer: &Arc<Viewer>) {
@@ -359,6 +363,9 @@ where
         v2.close();
     });
 
+    // A socket takes the frame header and the video data in one vectored write, so the data is
+    // not copied once more per viewer. Other streams (the tunnel) get one contiguous buffer.
+    let vectored = wr.is_write_vectored();
     let mut frame = Vec::with_capacity(64 * 1024);
     loop {
         let msg = match timeout(Duration::from_secs(20), viewer.recv()).await {
@@ -366,17 +373,25 @@ where
             Ok(None) => break,
             Err(_) => None, // idle: send a ping so proxies keep the connection open
         };
-        match msg {
-            Some(Msg::Text(t)) => ws_frame(&mut frame, 1, t.as_bytes()),
-            Some(Msg::Data(d)) => ws_frame(&mut frame, 2, &d),
-            None => ws_frame(&mut frame, 9, b""),
-        }
-        match timeout(WRITE_TIMEOUT, wr.write_all(&frame)).await {
-            Ok(Ok(())) => {}
-            _ => {
-                viewer.close();
-                break;
+        let sent = match msg {
+            Some(Msg::Data(d)) if vectored => {
+                frame.clear();
+                ws_frame_header(&mut frame, 2, d.len());
+                let mut buf = Buf::chain(&frame[..], &d[..]);
+                timeout(WRITE_TIMEOUT, wr.write_all_buf(&mut buf)).await
             }
+            msg => {
+                match msg {
+                    Some(Msg::Text(t)) => ws_frame(&mut frame, 1, t.as_bytes()),
+                    Some(Msg::Data(d)) => ws_frame(&mut frame, 2, &d),
+                    None => ws_frame(&mut frame, 9, b""),
+                }
+                timeout(WRITE_TIMEOUT, wr.write_all(&frame)).await
+            }
+        };
+        if !matches!(sent, Ok(Ok(()))) {
+            viewer.close();
+            break;
         }
         if frame.capacity() > 256 * 1024 {
             frame = Vec::with_capacity(64 * 1024); // give back memory after a big keyframe

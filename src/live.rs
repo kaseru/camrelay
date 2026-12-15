@@ -42,7 +42,7 @@ impl Live {
                 }
             }
             let pkt = self.sess.next_rtp().await?;
-            self.dep.push_rtp(&pkt);
+            self.dep.push_rtp(pkt);
         }
     }
 

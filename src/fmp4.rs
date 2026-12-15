@@ -174,9 +174,14 @@ pub fn init_segment(p: &Params) -> Vec<u8> {
     w.0
 }
 
-/// moof + mdat for one frame. `dts` and `duration` are in 90 kHz units.
-pub fn media_segment(seq: u32, dts: u64, duration: u32, key: bool, data: &[u8]) -> Vec<u8> {
-    let mut w = W(Vec::with_capacity(data.len() + 120));
+/// Size of the moof box plus the mdat header that `media_segment` writes before the sample.
+pub const SEGMENT_HEADER: usize = 108;
+
+/// moof + mdat for one frame. `dts` and `duration` are in 90 kHz units. `buf` holds
+/// `SEGMENT_HEADER` bytes of room followed by the sample; the header is written in place.
+pub fn media_segment(seq: u32, dts: u64, duration: u32, key: bool, mut buf: Vec<u8>) -> Vec<u8> {
+    let size = buf.len() - SEGMENT_HEADER;
+    let mut w = W(Vec::with_capacity(SEGMENT_HEADER));
     let mut data_offset_pos = 0;
     w.bx(b"moof", |w| {
         w.full(b"mfhd", 0, 0, |w| w.u32(seq));
@@ -189,17 +194,18 @@ pub fn media_segment(seq: u32, dts: u64, duration: u32, key: bool, data: &[u8]) 
                 data_offset_pos = w.0.len();
                 w.u32(0);
                 w.u32(duration);
-                w.u32(data.len() as u32);
+                w.u32(size as u32);
                 w.u32(if key { 0x0200_0000 } else { 0x0101_0000 });
             });
         });
     });
     let moof_len = w.0.len() as u32;
     w.0[data_offset_pos..data_offset_pos + 4].copy_from_slice(&(moof_len + 8).to_be_bytes());
-    w.u32(data.len() as u32 + 8);
+    w.u32(size as u32 + 8);
     w.bytes(b"mdat");
-    w.bytes(data);
-    w.0
+    debug_assert_eq!(w.0.len(), SEGMENT_HEADER);
+    buf[..SEGMENT_HEADER].copy_from_slice(&w.0);
+    buf
 }
 
 /// Smallest gap between two frames (10 ms). Dahua NVRs often stamp a burst of frames with the
@@ -263,7 +269,7 @@ impl Timeline {
         dts
     }
 
-    /// Add a frame. Returns the previous frame's media segment and key flag, now that its
+    /// Add a frame (`data` as in `Frame::data`: header room, then the sample). Returns the previous frame's media segment and key flag, now that its
     /// duration is known.
     pub fn push(&mut self, rtp: u32, key: bool, data: Vec<u8>) -> Option<(Vec<u8>, bool)> {
         let dts = self.dts(rtp);
@@ -283,7 +289,7 @@ impl Timeline {
 
     fn emit(&mut self, p: Pending) -> (Vec<u8>, bool) {
         self.seq = self.seq.wrapping_add(1);
-        (media_segment(self.seq, p.dts, self.last_dur, p.key, &p.data), p.key)
+        (media_segment(self.seq, p.dts, self.last_dur, p.key, p.data), p.key)
     }
 }
 
@@ -302,7 +308,7 @@ mod tests {
     }
 
     fn run(t: &mut Timeline, ts: &[u32]) -> Vec<(u64, u32)> {
-        let mut out: Vec<_> = ts.iter().filter_map(|&r| t.push(r, false, vec![0])).map(|(s, _)| times(&s)).collect();
+        let mut out: Vec<_> = ts.iter().filter_map(|&r| t.push(r, false, vec![0; SEGMENT_HEADER + 1])).map(|(s, _)| times(&s)).collect();
         out.extend(t.flush().map(|(s, _)| times(&s)));
         out
     }
@@ -339,9 +345,12 @@ mod tests {
 
     #[test]
     fn segment_offsets() {
-        let seg = media_segment(1, 0, 3000, true, &[1, 2, 3]);
+        let mut buf = vec![0; SEGMENT_HEADER];
+        buf.extend_from_slice(&[1, 2, 3]);
+        let seg = media_segment(1, 0, 3000, true, buf);
         let moof_len = u32::from_be_bytes(seg[0..4].try_into().unwrap()) as usize;
         assert_eq!(&seg[moof_len + 4..moof_len + 8], b"mdat");
+        assert_eq!(moof_len + 8, SEGMENT_HEADER);
         assert_eq!(&seg[moof_len + 8..], &[1, 2, 3]);
     }
 }

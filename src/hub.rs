@@ -21,7 +21,8 @@ const IDLE_STOP: Duration = Duration::from_secs(30);
 pub enum Msg {
     /// JSON text message for the page.
     Text(String),
-    Data(Arc<[u8]>),
+    /// Shared as built (no copy per viewer or into a new allocation).
+    Data(Arc<Vec<u8>>),
 }
 
 struct ViewerQ {
@@ -55,7 +56,7 @@ impl Viewer {
         self.notify.notify_one();
     }
 
-    fn push_data(&self, d: Arc<[u8]>) {
+    fn push_data(&self, d: Arc<Vec<u8>>) {
         let mut q = self.lock();
         q.bytes += d.len();
         q.items.push_back(Msg::Data(d));
@@ -63,7 +64,7 @@ impl Viewer {
         self.notify.notify_one();
     }
 
-    fn push_frag(&self, d: &Arc<[u8]>, key: bool) {
+    fn push_frag(&self, d: &Arc<Vec<u8>>, key: bool) {
         let mut q = self.lock();
         if q.waiting_key {
             if !key {
@@ -112,8 +113,8 @@ fn status_json(s: &str) -> String {
 
 struct HubInner {
     codec: Option<String>,
-    init: Option<Arc<[u8]>>,
-    gop: Vec<Arc<[u8]>>,
+    init: Option<Arc<Vec<u8>>>,
+    gop: Vec<Arc<Vec<u8>>>,
     gop_bytes: usize,
     viewers: Vec<Arc<Viewer>>,
     status: &'static str,
@@ -174,7 +175,7 @@ impl Hub {
     }
 
     fn set_init(&self, codec: String, init: Vec<u8>) {
-        let init: Arc<[u8]> = init.into();
+        let init = Arc::new(init);
         let mut h = self.lock();
         h.gop.clear();
         h.gop_bytes = 0;
@@ -188,7 +189,7 @@ impl Hub {
     }
 
     fn push_frame(&self, frag: Vec<u8>, key: bool) {
-        let frag: Arc<[u8]> = frag.into();
+        let frag = Arc::new(frag);
         let mut h = self.lock();
         if key {
             h.gop.clear();

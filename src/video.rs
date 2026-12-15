@@ -5,8 +5,20 @@
 pub struct Frame {
     pub rtp_ts: u32,
     pub key: bool,
+    /// `SEGMENT_HEADER` bytes of room for the moof/mdat header, then the AVCC data. The muxer
+    /// writes the header in place, so the frame is never copied into a new buffer.
     pub data: Vec<u8>,
 }
+
+#[cfg(test)]
+impl Frame {
+    /// The AVCC data (without the header room).
+    pub fn payload(&self) -> &[u8] {
+        &self.data[SEGMENT_HEADER..]
+    }
+}
+
+use crate::fmp4::SEGMENT_HEADER;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -60,7 +72,10 @@ pub struct Depacketizer {
     cur_ts: Option<u32>,
     cur: Vec<u8>,
     cur_key: bool,
-    fu: Option<Vec<u8>>,
+    /// Fragmented NAL being reassembled straight into `cur`: offset of its 4-byte length prefix.
+    fu: Option<usize>,
+    /// Size of the last frame, to allocate the next one in one go.
+    last_len: usize,
     last_seq: Option<u16>,
     /// After packet loss: drop everything until the next keyframe.
     broken: bool,
@@ -79,6 +94,7 @@ impl Depacketizer {
             cur: Vec::new(),
             cur_key: false,
             fu: None,
+            last_len: 0,
             last_seq: None,
             broken: true, // wait for first keyframe
             ready: Vec::new(),
@@ -112,6 +128,7 @@ impl Depacketizer {
             self.cur.clear();
             self.fu = None;
             self.cur_ts = None;
+            self.cur_key = false;
             self.broken = true;
         }
         self.last_seq = Some(hdr.seq);
@@ -154,19 +171,10 @@ impl Depacketizer {
                     return;
                 }
                 let (ind, fh) = (payload[0], payload[1]);
-                let start = fh & 0x80 != 0;
-                let end = fh & 0x40 != 0;
-                if start {
-                    let mut buf = Vec::with_capacity(payload.len() * 8);
-                    buf.push((ind & 0xe0) | (fh & 0x1f));
-                    buf.extend_from_slice(&payload[2..]);
-                    self.fu = Some(buf);
-                } else if let Some(buf) = self.fu.as_mut() {
-                    buf.extend_from_slice(&payload[2..]);
-                } // else: continuation without start (lost) -> ignore
-                if end && let Some(buf) = self.fu.take() {
-                    self.add_nal(&buf);
+                if fh & 0x80 != 0 {
+                    self.fu_start(&[(ind & 0xe0) | (fh & 0x1f)]);
                 }
+                self.fu_data(&payload[2..], fh & 0x40 != 0);
             }
             _ => {} // STAP-B, MTAP, FU-B: not used by Dahua
         }
@@ -197,30 +205,64 @@ impl Depacketizer {
                 }
                 let fh = payload[2];
                 if fh & 0x80 != 0 {
-                    let mut buf = Vec::with_capacity(payload.len() * 8);
-                    buf.push((payload[0] & 0x81) | ((fh & 0x3f) << 1));
-                    buf.push(payload[1]);
-                    buf.extend_from_slice(&payload[3..]);
-                    self.fu = Some(buf);
-                } else if let Some(buf) = self.fu.as_mut() {
-                    buf.extend_from_slice(&payload[3..]);
+                    self.fu_start(&[(payload[0] & 0x81) | ((fh & 0x3f) << 1), payload[1]]);
                 }
-                if fh & 0x40 != 0
-                    && let Some(buf) = self.fu.take()
-                {
-                    self.add_nal(&buf);
-                }
+                self.fu_data(&payload[3..], fh & 0x40 != 0);
             }
             _ => {} // PACI: not used by Dahua
         }
     }
 
-    fn add_nal(&mut self, nal: &[u8]) {
-        if nal.is_empty() {
+    /// Make sure `cur` starts with the header room (the first NAL of a frame).
+    fn open_frame(&mut self) {
+        if self.cur.is_empty() {
+            self.cur.reserve(SEGMENT_HEADER + self.last_len + self.last_len / 4 + 1024);
+            self.cur.resize(SEGMENT_HEADER, 0);
+        }
+    }
+
+    /// First fragment of a NAL: its length prefix and NAL header go straight into `cur`.
+    fn fu_start(&mut self, nal_header: &[u8]) {
+        self.fu_abort();
+        self.open_frame();
+        self.fu = Some(self.cur.len());
+        self.cur.extend_from_slice(&[0; 4]);
+        self.cur.extend_from_slice(nal_header);
+    }
+
+    fn fu_data(&mut self, data: &[u8], end: bool) {
+        let Some(start) = self.fu else { return }; // continuation without start (lost): ignore
+        self.cur.extend_from_slice(data);
+        if !end {
             return;
         }
+        self.fu = None;
+        let nal = &self.cur[start + 4..];
+        match self.classify(nal) {
+            Nal::Data { key } => {
+                let n = (self.cur.len() - start - 4) as u32;
+                self.cur[start..start + 4].copy_from_slice(&n.to_be_bytes());
+                self.cur_key |= key;
+            }
+            _ => {
+                // A fragmented parameter set (unusual): handle it like an unfragmented one.
+                let nal = self.cur.split_off(start + 4);
+                self.cur.truncate(start);
+                self.add_nal(&nal);
+            }
+        }
+    }
+
+    /// Drop a fragmented NAL that never got its last fragment.
+    fn fu_abort(&mut self) {
+        if let Some(start) = self.fu.take() {
+            self.cur.truncate(start);
+        }
+    }
+
+    fn classify(&self, nal: &[u8]) -> Nal {
         // Parameter sets go into the init segment; delimiters are not needed in MP4.
-        let class = match self.kind {
+        match self.kind {
             Kind::H264 => match nal[0] & 0x1f {
                 7 => Nal::Sps,
                 8 => Nal::Pps,
@@ -234,11 +276,19 @@ impl Depacketizer {
                 35 => Nal::Skip,
                 t => Nal::Data { key: (16..=21).contains(&t) }, // IRAP pictures (IDR, CRA, BLA)
             },
-        };
-        let slot = match class {
+        }
+    }
+
+    fn add_nal(&mut self, nal: &[u8]) {
+        if nal.is_empty() {
+            return;
+        }
+        self.fu_abort();
+        let slot = match self.classify(nal) {
             Nal::Skip => return,
             Nal::Data { key } => {
                 self.cur_key |= key;
+                self.open_frame();
                 self.cur.extend_from_slice(&(nal.len() as u32).to_be_bytes());
                 self.cur.extend_from_slice(nal);
                 return;
@@ -255,12 +305,18 @@ impl Depacketizer {
 
     fn finish_frame(&mut self) {
         let ts = self.cur_ts.take();
-        self.fu = None;
-        if self.cur.is_empty() {
+        self.fu_abort();
+        if self.cur.len() <= SEGMENT_HEADER {
+            self.cur.clear();
             self.cur_key = false;
             return;
         }
-        let data = std::mem::take(&mut self.cur);
+        let mut data = std::mem::take(&mut self.cur);
+        self.last_len = data.len() - SEGMENT_HEADER;
+        if data.capacity() - data.len() > data.len() / 2 {
+            // Sized for a big keyframe but got a small frame: the GOP cache would hold the slack.
+            data.shrink_to_fit();
+        }
         let key = std::mem::replace(&mut self.cur_key, false);
         if key {
             self.broken = false;
@@ -480,7 +536,7 @@ mod tests {
         d.push_rtp(&rtp(3, 1000, true, &[0x7c, 0x45, 4, 5]));
         let f = d.pop().expect("frame");
         assert!(f.key);
-        assert_eq!(f.data, vec![0, 0, 0, 6, 0x65, 1, 2, 3, 4, 5]);
+        assert_eq!(f.payload(), [0, 0, 0, 6, 0x65, 1, 2, 3, 4, 5]);
         assert_eq!(d.params().unwrap().dimensions(), (320, 240));
         // P frame, then a gap -> frames dropped until next IDR
         d.push_rtp(&rtp(4, 4000, true, &[0x41, 9]));

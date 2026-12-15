@@ -75,6 +75,7 @@ Một file chạy duy nhất đặt trong mạng LAN. Nó lấy hình từ đầ
 
 Quyết định thêm khi triển khai:
 - **Cloudflare Tunnel có sẵn trong camrelay** (thư viện libcfd, Rust, HTTP/2 tới Cloudflare): người dùng muốn chạy được cả trên R3 mà không cần `cloudflared`. Điều này thay đổi hai ràng buộc cũ: app giờ có TLS (chỉ cho kết nối ra Cloudflare, không phục vụ HTTPS trực tiếp) và dùng `ring` (có mã C, build chéo qua cross vẫn được). Bản mipsel 2,24MB. Trên CPU không có lệnh AES ưu tiên ChaCha20. Chi phí mã hoá tính theo số người xem; `camrelay bench` đo trên máy thật. Chưa đo RAM/CPU trên R3.
+- **CPU khi xem luồng chính trên R3** (v0.2.12): 3 camera luồng chính làm camrelay chiếm khoảng 90% CPU. Đã giảm: đọc RTP thẳng vào bộ đệm, ghép FU thẳng vào khung, ghi header fMP4 vào chỗ chừa sẵn, chia sẻ đoạn video không chép lại, gửi WebSocket qua socket bằng ghi vectored; build `opt-level = "s"`. Đo bản mipsel qua qemu (luồng 3,6 Mbit/s): phần nhận/đóng gói giảm khoảng 30%. Đo trên R3 thật (3 camera luồng chính H.265, tổng khoảng 7 Mbit/s): 3 người xem trong LAN 15–16% CPU → 11–12%; chỉ nhận và đóng gói 13–14% → 11%. Khoảng 90% CPU khi xem qua Cloudflare Tunnel thì không giảm: xem mục AES-GCM bên dưới.
 - H.265: chuyển thẳng cho trình duyệt (vẫn không giải mã, không chuyển mã). Chỉ máy có bộ giải mã H.265 xem được; máy khác hiện thông báo chuyển sang luồng phụ. Luồng có B-frame chưa hỗ trợ (camera IP thường không dùng).
 - Điện thoại có nút "Thêm vào màn hình chính" (manifest + hướng dẫn theo từng loại máy).
 - Sai mật khẩu đầu thu: phía server chỉ thử một lần rồi đánh dấu "sai tài khoản", không tự thử lại cho tới khi admin lưu lại đầu thu hoặc "Thử kết nối" thành công (giai đoạn 2 cho thử lại có giãn cách, giai đoạn 5 đòi chỉ thử một lần — áp dụng: lệnh `record` thử lại, server thì không).
@@ -86,7 +87,7 @@ Quyết định thêm khi triển khai:
 ### 1. Khung dự án và build cho R3 ngay từ đầu
 
 **Việc làm**
-- Tạo dự án Rust. Build release tối ưu kích thước: `opt-level = "z"`, LTO, 1 codegen unit, `panic = "abort"`, strip symbol.
+- Tạo dự án Rust. Build release tối ưu kích thước: `opt-level = "s"` (ban đầu `"z"`, đổi ở v0.2.12 vì tốn CPU), LTO, 1 codegen unit, `panic = "abort"`, strip symbol.
 - Ghim phiên bản Rust stable và nightly (cho mipsel) trong repo.
 - GitHub Actions build 4 bản: `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, `armv7-unknown-linux-musleabihf`, `mipsel-unknown-linux-musl`. Riêng mipsel dùng nightly + build-std + linker musl-cross. File build xong đính vào artifact.
 - Chương trình lúc này chỉ in phiên bản, kiến trúc, và chạy thử một tác vụ async nhỏ với tokio.

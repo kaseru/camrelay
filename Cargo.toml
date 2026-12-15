@@ -1,12 +1,13 @@
 [package]
 name = "camrelay"
-version = "0.2.11"
+version = "0.2.12"
 edition = "2024"
 description = "Ultra-light relay from Dahua NVRs to phone browsers"
 license = "MIT"
 
 [dependencies]
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
+bytes = { version = "1", default-features = false }
 getrandom = "0.4.4"
 http = "1"
 libcfd = { version = "0.3.1", default-features = false, features = ["named-tunnel", "h2-edge"] }
@@ -26,7 +27,8 @@ tracing = { version = "0.1", default-features = false }
 quick-tunnel-test = ["libcfd/quick-tunnel"]
 
 [profile.release]
-opt-level = "z"
+# "s" rather than "z": noticeably less CPU per video stream on router CPUs (MIPS), still < 3 MB.
+opt-level = "s"
 lto = true
 codegen-units = 1
 panic = "abort"
