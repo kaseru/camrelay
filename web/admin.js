@@ -517,7 +517,8 @@ function renderStatus(body, rerender) {
   const stats = h('div.stats',
     h('div.stat', h('span.stat-label', t('status.streams')), h('span.stat-value', `${s.active} / ${s.max}`)),
     h('div.stat', h('span.stat-label', t('status.memory')), h('span.stat-value', s.rss_kb ? `${(s.rss_kb / 1024).toFixed(1)} MB` : '–')),
-    h('div.stat', h('span.stat-label', t('status.uptime')), h('span.stat-value', fmtUptime(s.uptime))));
+    h('div.stat', h('span.stat-label', t('status.uptime')), h('span.stat-value', fmtUptime(s.uptime))),
+    versionStat(s, rerender));
 
   const streams = s.streams.length
     ? h('div.list', s.streams.map((x) => h('div.row',
@@ -559,7 +560,6 @@ function renderStatus(body, rerender) {
 
   body.replaceChildren(h('div.stack-lg',
     stats,
-    s.update ? updatePanel(s.update, rerender) : null,
     section(t('status.active_streams'), null, null, streams),
     section(t('status.nvrs'), null, null, nvrs),
     section(t('status.limits'), null, null, limit),
@@ -573,100 +573,122 @@ function renderStatus(body, rerender) {
 let updatingFrom = null;
 const UPDATE_BUSY = ['downloading', 'installing', 'restarting', 'requested'];
 
-function updatePanel(u, rerender) {
+// Fourth card of the stats row: running version, whether a newer one exists, and the update button.
+function versionStat(s, rerender) {
+  const u = s.update;
+  const card = h('div.stat.stat-version');
+  if (!u) {
+    card.append(h('span.stat-label', t('status.version')), h('span.stat-value', s.version));
+    return card;
+  }
   const busy = UPDATE_BUSY.includes(u.state);
-  let state;
-  if (u.state === 'downloading') state = badge(t('update.downloading', { v: u.latest }), 'warning', true);
-  else if (u.state === 'installing') state = badge(t('update.installing'), 'warning', true);
-  else if (busy) state = badge(t('update.restarting'), 'warning', true);
-  else if (u.state === 'error') state = badge(t('update.failed'), 'danger', true);
-  else if (u.available) state = badge(t('update.available', { v: u.latest }), 'accent', true);
-  else if (u.latest) state = badge(t('update.up_to_date'), 'success', true);
-  else state = badge(t(u.check_error ? 'update.check_failed' : 'update.not_checked'), 'neutral', true);
 
-  const sub = [];
-  if (busy) sub.push(h('span', t('update.busy_hint')));
-  else if (u.check_error && !u.latest) sub.push(h('span', t('update.check_failed_hint')));
-  else if (u.checked_at) sub.push(h('span', t('update.checked_at', { time: fmtTime(u.checked_at) })));
-
-  const check = button(t('update.check'), {
+  const check = button('', {
     icon: 'refresh',
+    variant: 'ghost',
+    size: 'icon',
+    label: t('update.check'),
+    title: u.checked_at ? `${t('update.check')} · ${t('update.checked_at', { time: fmtTime(u.checked_at) })}` : t('update.check'),
     disabled: busy || u.state === 'checking',
     onclick: async () => {
-      setBusy(check, true, t('update.checking'));
+      check.disabled = true;
+      check.classList.add('spinning');
       try {
         const r = await api('/api/admin/update/check', {});
         if (r.update.check_error && !r.update.latest) toast(t('update.check_failed_hint'), 'error');
         else if (!r.update.available) toast(t('update.up_to_date'));
         await rerender();
       } catch (err) {
-        setBusy(check, false);
+        check.disabled = false;
+        check.classList.remove('spinning');
         toast(errText(err.code), 'error');
       }
     },
   });
 
-  let action = check;
-  if (u.available && u.mode !== 'manual' && !busy) {
-    const install = button(t('update.install', { v: u.latest }), {
-      variant: 'primary',
-      icon: 'download',
-      onclick: async () => {
-        const ok = await confirmDialog({
-          title: t('update.confirm_title', { v: u.latest }),
-          description: t('update.confirm_desc'),
-          confirm: t('update.install', { v: u.latest }),
-          danger: false,
-        });
-        if (!ok) return;
-        setBusy(install, true, t('update.starting'));
-        try {
-          await api('/api/admin/update/install', {});
-          updatingFrom = u.current;
-          await rerender();
-        } catch (err) {
-          setBusy(install, false);
-          toast(errText(err.code), 'error');
-        }
-      },
+  let state;
+  if (u.state === 'downloading') state = badge(t('update.downloading', { v: u.latest }), 'warning', true);
+  else if (u.state === 'installing') state = badge(t('update.installing'), 'warning', true);
+  else if (busy) state = badge(t('update.restarting'), 'warning', true);
+  else if (u.state === 'error') state = badge(t('update.failed'), 'danger', true);
+  else if (u.available) state = badge(t('update.available', { v: u.latest }), 'accent', true);
+  else if (u.latest) state = badge(t('update.up_to_date_short'), 'success', true);
+  else if (u.check_error) state = badge(t('update.check_failed'), 'neutral', true);
+
+  let action = null;
+  if (busy) {
+    action = h('span.stat-note', t('update.busy_hint'));
+  } else if (u.state === 'error') {
+    action = button(t('update.see_error'), { size: 'sm', onclick: () => updateErrorDialog(u, rerender) });
+  } else if (u.available && u.mode === 'manual') {
+    action = button(t('update.how'), { size: 'sm', onclick: () => manualUpdateDialog(u) });
+  } else if (u.available) {
+    action = button(t('update.install_short'), {
+      variant: 'primary', size: 'sm', icon: 'download',
+      onclick: () => startUpdate(u, rerender),
     });
-    action = install;
   }
 
-  const row = h('div.row',
-    h('div.row-icon', icon('download')),
-    h('div.row-main',
-      h('div.row-title', h('span', `camrelay ${u.current}`), state),
-      sub.length ? h('div.row-sub', sub) : null),
-    h('div.row-actions', action));
+  card.append(
+    h('div.stat-head', h('span.stat-label', t('status.version')), check),
+    h('div.stat-line', h('span.stat-value', u.current), state || ''));
+  if (action) card.append(action);
+  return card;
+}
 
-  const extra = [];
-  if (u.state === 'error' && u.error) {
-    extra.push(h('div.update-note', { role: 'alert' },
-      h('p.tunnel-error', t('update.failed_desc')),
-      h('p.mono.muted', u.error)));
+async function startUpdate(u, rerender) {
+  const ok = await confirmDialog({
+    title: t('update.confirm_title', { v: u.latest }),
+    description: t('update.confirm_desc'),
+    confirm: t('update.install', { v: u.latest }),
+    danger: false,
+  });
+  if (!ok) return;
+  try {
+    await api('/api/admin/update/install', {});
+    updatingFrom = u.current;
+    await rerender();
+  } catch (err) {
+    toast(errText(err.code), 'error');
   }
-  if (u.available && u.mode === 'manual' && !busy) {
-    const cmd = h('code.update-code', { 'aria-label': t('update.manual_cmd') }, u.command);
-    const copy = button(t('update.copy'), {
-      icon: 'copy',
-      onclick: async () => {
-        try {
-          await navigator.clipboard.writeText(u.command);
-        } catch (_) {
-          // Plain http (no clipboard API): select it so Ctrl+C / long-press works.
-          window.getSelection().selectAllChildren(cmd);
-          if (!document.execCommand('copy')) return;
-        }
-        toast(t('update.copied'));
-      },
-    });
-    extra.push(h('div.update-note',
-      h('p.small', t('update.manual_desc')),
-      h('div.update-cmd', cmd, copy)));
-  }
+}
 
-  return section(t('update.title'), null, null, h('div', h('div.list', row), extra));
+function updateErrorDialog(u, rerender) {
+  const footer = [button(t('common.close'), { onclick: () => d.close() })];
+  if (u.available && u.mode !== 'manual') {
+    footer.push(button(t('common.retry'), { variant: 'primary', onclick: () => { d.close(); startUpdate(u, rerender); } }));
+  }
+  const d = dialog({
+    title: t('update.failed'),
+    description: t('update.failed_desc'),
+    size: 'sm',
+    body: h('p.update-code', u.error),
+    footer,
+  });
+}
+
+function manualUpdateDialog(u) {
+  const cmd = h('code.update-code', { 'aria-label': t('update.manual_cmd') }, u.command);
+  const copy = button(t('update.copy'), {
+    icon: 'copy',
+    variant: 'primary',
+    onclick: async () => {
+      try {
+        await navigator.clipboard.writeText(u.command);
+      } catch (_) {
+        // Plain http (no clipboard API): select it so Ctrl+C / long-press works.
+        window.getSelection().selectAllChildren(cmd);
+        if (!document.execCommand('copy')) return;
+      }
+      toast(t('update.copied'));
+    },
+  });
+  const d = dialog({
+    title: t('update.install', { v: u.latest }),
+    description: t('update.manual_desc'),
+    body: cmd,
+    footer: [button(t('common.close'), { onclick: () => d.close() }), copy],
+  });
 }
 
 // ------------------------------------------------------------------ remote access (Cloudflare Tunnel)
