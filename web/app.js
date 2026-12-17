@@ -292,9 +292,28 @@ function authCard(title, desc, form) {
     versionLine('auth-version'));
 }
 
+// "Remember account" on the sign-in screen: user name and password kept in this browser's
+// localStorage so the form comes back filled in after a sign-out or an expired session.
+const SAVED_LOGIN_KEY = 'camrelay-login';
+
+function savedLogin() {
+  try {
+    const s = JSON.parse(localStorage.getItem(SAVED_LOGIN_KEY) || 'null');
+    return s && typeof s.u === 'string' && typeof s.p === 'string' ? s : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function saveLogin(u, p) {
+  try { localStorage.setItem(SAVED_LOGIN_KEY, JSON.stringify({ u, p })); } catch (_) { /* storage full or blocked */ }
+}
+
 function loginView() {
-  const user = h('input', { name: 'username', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', required: true });
-  const pass = h('input', { name: 'password', type: 'password', autocomplete: 'current-password', required: true });
+  const saved = savedLogin();
+  const user = h('input', { name: 'username', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', required: true, value: saved ? saved.u : '' });
+  const pass = h('input', { name: 'password', type: 'password', autocomplete: 'current-password', required: true, value: saved ? saved.p : '' });
+  const remember = h('input', { type: 'checkbox', name: 'remember', checked: !!saved });
   const alert = h('div.alert', { role: 'alert', hidden: true });
   const submit = button(t('login.submit'), { type: 'submit', variant: 'primary', size: 'lg' });
   const form = h('form.form', {
@@ -304,6 +323,8 @@ function loginView() {
       setBusy(submit, true, t('login.busy'));
       try {
         const r = await api('/api/login', { username: user.value.trim(), password: pass.value });
+        if (remember.checked) saveLogin(user.value.trim(), pass.value);
+        else localStorage.removeItem(SAVED_LOGIN_KEY);
         state.me = r.user;
         if (r.user.lang && r.user.lang !== lang) await loadLang(r.user.lang);
         else if (!r.user.lang) api('/api/me/lang', { lang }).catch(() => {});
@@ -318,9 +339,10 @@ function loginView() {
         setBusy(submit, false);
       }
     },
-  }, alert, field(t('login.username'), user), field(t('login.password'), pass), submit);
+  }, alert, field(t('login.username'), user), field(t('login.password'), pass),
+  h('label.check', remember, h('span', t('login.remember'))), submit);
   app().replaceChildren(authCard(t('login.title'), null, form));
-  user.focus();
+  (saved ? submit : user).focus();
 }
 
 function setupView() {
@@ -404,6 +426,8 @@ function passwordDialog() {
       setBusy(save, true, t('common.saving'));
       try {
         await api('/api/me/password', { old: old.value, new: nw.value });
+        const saved = savedLogin();
+        if (saved && saved.u === state.me.username) saveLogin(saved.u, nw.value);
         d.close();
         toast(t('account.password_changed'));
       } catch (err) {

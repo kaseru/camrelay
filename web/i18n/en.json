@@ -141,6 +141,7 @@
  "log.user": "User",
  "login.busy": "Signing in…",
  "login.password": "Password",
+ "login.remember": "Remember account on this device",
  "login.submit": "Sign in",
  "login.title": "Sign in to watch your cameras",
  "login.username": "User name",
