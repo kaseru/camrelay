@@ -51,6 +51,7 @@ pub async fn route(app: &Arc<App>, req: &Request) -> Reply {
         ("GET", "/api/me") => me(app, req),
         ("POST", "/api/setup") => setup(app, req).await,
         ("POST", "/api/login") => login(app, req).await,
+        ("POST", "/api/login/remember") => login_remembered(app, req),
         ("POST", "/api/logout") => logout(app, req),
         _ => {
             let Some((user, _, tok)) = session(app, req) else { return err(401, "unauthorized") };
@@ -62,6 +63,7 @@ pub async fn route(app: &Arc<App>, req: &Request) -> Reply {
                     sign_out_device(app, &user, &tok, device_id(path).unwrap_or_default())
                 }
                 ("POST", "/api/me/password") => change_password(app, &user, req).await,
+                ("POST", "/api/me/remember") => renew_remember(app, &user, &tok, req),
                 ("GET", "/api/cameras") => cameras(app, &user),
                 _ if path.starts_with("/api/admin/") => {
                     if user.role != Role::Admin {
@@ -91,10 +93,31 @@ fn current_user(app: &App, req: &Request) -> Option<User> {
     session(app, req).map(|s| s.0)
 }
 
+fn session_ver(app: &App, user_id: u32) -> u32 {
+    app.store.get().user(user_id).map_or(0, |u| u.session_ver)
+}
+
 /// New cookie for this browser after its old one was invalidated or is due for renewal.
 fn fresh_cookie(app: &App, req: &Request, user_id: u32) -> String {
-    let ver = app.store.get().user(user_id).map_or(0, |u| u.session_ver);
-    session_cookie(app, req, &app.auth.create_session(user_id, ver), SESSION_SECS as u32)
+    session_cookie(app, req, &app.auth.create_session(user_id, session_ver(app, user_id)), SESSION_SECS as u32)
+}
+
+/// A new remember token for the browser holding `cookie` (its previous one is signed out).
+fn new_remember(app: &App, user_id: u32, cookie: &str) -> String {
+    let r = app.auth.create_remember(user_id, session_ver(app, user_id));
+    app.auth.link_remember(cookie, &r);
+    r
+}
+
+/// Cookie header and remember token for a browser that just signed in.
+fn sign_in(app: &App, req: &Request, user_id: u32, remember: bool) -> (String, Option<String>) {
+    let cookie = app.auth.create_session(user_id, session_ver(app, user_id));
+    let r = remember.then(|| new_remember(app, user_id, &cookie));
+    (session_cookie(app, req, &cookie, SESSION_SECS as u32), r)
+}
+
+fn remember_token(t: &str) -> bool {
+    t.len() <= 80 && t.bytes().all(|b| b.is_ascii_hexdigit() || b == b'.' || b == b'r')
 }
 
 /// Sign the user out on every device by bumping `session_ver` (saved to the config file).
@@ -162,8 +185,9 @@ fn me(app: &App, req: &Request) -> Reply {
     // Sliding expiry: the app calls /api/me on every load, so an active browser stays signed in.
     match sess {
         Some((u, s, old)) if s.needs_renew() => {
-            app.auth.drop_session(&old);
-            http(res.with("Set-Cookie", fresh_cookie(app, req, u.id)))
+            let new = app.auth.create_session(u.id, u.session_ver);
+            app.auth.renew_session(&old, &new);
+            http(res.with("Set-Cookie", session_cookie(app, req, &new, SESSION_SECS as u32)))
         }
         _ => http(res),
     }
@@ -194,6 +218,9 @@ struct Creds {
     password: String,
     #[serde(default)]
     lang: Option<String>,
+    /// "Remember account": also return a remember token.
+    #[serde(default)]
+    remember: bool,
 }
 
 async fn setup(app: &App, req: &Request) -> Reply {
@@ -265,8 +292,9 @@ async fn login(app: &App, req: &Request) -> Reply {
         Some(u) if good => {
             app.auth.record_success(ip);
             app.auth.log(ip, &u.username, "ok");
-            let res = Response::json(200, &json!({ "user": user_json(&u) }));
-            http(res.with("Set-Cookie", fresh_cookie(app, req, u.id)))
+            let (cookie, remember) = sign_in(app, req, u.id, c.remember);
+            let res = Response::json(200, &json!({ "user": user_json(&u), "remember": remember }));
+            http(res.with("Set-Cookie", cookie))
         }
         _ => {
             app.auth.record_fail(ip);
@@ -274,6 +302,45 @@ async fn login(app: &App, req: &Request) -> Reply {
             err(401, "bad_login")
         }
     }
+}
+
+#[derive(Deserialize)]
+struct RememberBody {
+    #[serde(default)]
+    token: String,
+}
+
+/// Sign in with a remember token instead of a password; it is swapped for a new one.
+fn login_remembered(app: &App, req: &Request) -> Reply {
+    let ip = client_ip(app, req);
+    let b: RememberBody = match body(req) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    if app.auth.is_locked(ip) {
+        return err(429, "locked");
+    }
+    let t = Some(b.token.as_str()).filter(|t| remember_token(t)).and_then(|t| app.auth.remember_user(t));
+    let user = t.and_then(|t| app.store.get().user(t.user_id).filter(|u| u.session_ver == t.ver).cloned());
+    let Some(u) = user else { return err(401, "remember_expired") };
+    app.auth.drop_remember(&b.token);
+    app.auth.record_success(ip);
+    app.auth.log(ip, &u.username, "auto");
+    let (cookie, remember) = sign_in(app, req, u.id, true);
+    http(Response::json(200, &json!({ "user": user_json(&u), "remember": remember })).with("Set-Cookie", cookie))
+}
+
+/// A new remember token for this signed-in browser: after a password change or "sign out
+/// other devices" (which invalidate the old one), or to keep it from expiring while in use.
+fn renew_remember(app: &App, user: &User, cookie: &str, req: &Request) -> Reply {
+    let b: RememberBody = match body(req) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    if remember_token(&b.token) && app.auth.remember_user(&b.token).is_some_and(|t| t.user_id == user.id) {
+        app.auth.drop_remember(&b.token);
+    }
+    ok(json!({ "remember": new_remember(app, user.id, cookie) }))
 }
 
 fn logout(app: &App, req: &Request) -> Reply {

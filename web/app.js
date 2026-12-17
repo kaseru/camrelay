@@ -131,7 +131,7 @@ export async function api(path, body) {
   }
   let data = {};
   try { data = await r.json(); } catch (_) { /* empty body */ }
-  if (r.status === 401 && path !== '/api/login' && path !== '/api/me') {
+  if (r.status === 401 && !path.startsWith('/api/login') && path !== '/api/me') {
     state.me = null;
     route();
     throw new ApiError('unauthorized', 401);
@@ -292,47 +292,80 @@ function authCard(title, desc, form) {
     versionLine('auth-version'));
 }
 
-// "Remember account" on the sign-in screen: user name and password kept in this browser's
-// localStorage so the form comes back filled in after a sign-out or an expired session.
+// "Remember account": the browser keeps the user name and a remember token from the server
+// (signed with the server's key; never the password) in localStorage. The sign-in screen trades
+// the token for a session by itself, so nobody has to type the password again. Signing out
+// (here, from another device, or by a password change elsewhere) ends it.
+// v0.2.18 kept the password itself ({u, p}); it is swapped for a token on first use.
 const SAVED_LOGIN_KEY = 'camrelay-login';
+const AUTO_LOGIN_GAP = 30000; // ms: never loop if the server keeps rejecting the new cookie
+let lastAutoLogin = 0;
 
 function savedLogin() {
   try {
     const s = JSON.parse(localStorage.getItem(SAVED_LOGIN_KEY) || 'null');
-    return s && typeof s.u === 'string' && typeof s.p === 'string' ? s : null;
+    return s && typeof s.u === 'string' ? s : null;
   } catch (_) {
     return null;
   }
 }
 
-function saveLogin(u, p) {
-  try { localStorage.setItem(SAVED_LOGIN_KEY, JSON.stringify({ u, p })); } catch (_) { /* storage full or blocked */ }
+function saveLogin(u, token) {
+  const s = token ? { u, t: token } : { u };
+  try { localStorage.setItem(SAVED_LOGIN_KEY, JSON.stringify(s)); } catch (_) { /* storage full or blocked */ }
+}
+
+// Keep the user name, drop the token: after signing out, the next visit shows the form.
+function forgetLoginToken() {
+  const s = savedLogin();
+  if (s) saveLogin(s.u);
+}
+
+// New remember token for this signed-in browser: forced after a password change or signing
+// out other devices (they invalidate it), otherwise at most daily so it does not expire.
+export async function refreshRemember(force = false) {
+  const s = savedLogin();
+  if (!s || !state.me || s.u !== state.me.username || !(s.t || s.p)) return;
+  const issued = s.t ? parseInt(s.t.split('.')[4], 16) : 0;
+  if (!force && s.t && Date.now() / 1000 - issued < 86400) return;
+  try {
+    const r = await api('/api/me/remember', { token: s.t || '' });
+    saveLogin(s.u, r.remember);
+  } catch (_) { /* keep the old one; try again next time */ }
+}
+
+async function signedIn(r) {
+  state.me = r.user;
+  if (r.user.lang && r.user.lang !== lang) await loadLang(r.user.lang);
+  else if (!r.user.lang) api('/api/me/lang', { lang }).catch(() => {});
+  route();
 }
 
 function loginView() {
   const saved = savedLogin();
   const user = h('input', { name: 'username', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', required: true, value: saved ? saved.u : '' });
-  const pass = h('input', { name: 'password', type: 'password', autocomplete: 'current-password', required: true, value: saved ? saved.p : '' });
+  const pass = h('input', { name: 'password', type: 'password', autocomplete: 'current-password', required: true });
   const remember = h('input', { type: 'checkbox', name: 'remember', checked: !!saved });
   const alert = h('div.alert', { role: 'alert', hidden: true });
   const submit = button(t('login.submit'), { type: 'submit', variant: 'primary', size: 'lg' });
+  const showError = (code) => {
+    alert.textContent = errText(code);
+    alert.hidden = false;
+  };
   const form = h('form.form', {
     onsubmit: async (e) => {
       e.preventDefault();
       alert.hidden = true;
       setBusy(submit, true, t('login.busy'));
       try {
-        const r = await api('/api/login', { username: user.value.trim(), password: pass.value });
-        if (remember.checked) saveLogin(user.value.trim(), pass.value);
+        const name = user.value.trim();
+        const r = await api('/api/login', { username: name, password: pass.value, remember: remember.checked });
+        if (remember.checked) saveLogin(name, r.remember);
         else localStorage.removeItem(SAVED_LOGIN_KEY);
-        state.me = r.user;
-        if (r.user.lang && r.user.lang !== lang) await loadLang(r.user.lang);
-        else if (!r.user.lang) api('/api/me/lang', { lang }).catch(() => {});
         location.hash = '#/';
-        route();
+        await signedIn(r);
       } catch (err) {
-        alert.textContent = errText(err.code);
-        alert.hidden = false;
+        showError(err.code);
         pass.value = '';
         pass.focus();
       } finally {
@@ -342,7 +375,29 @@ function loginView() {
   }, alert, field(t('login.username'), user), field(t('login.password'), pass),
   h('label.check', remember, h('span', t('login.remember'))), submit);
   app().replaceChildren(authCard(t('login.title'), null, form));
-  (saved ? submit : user).focus();
+
+  if (!saved || !(saved.t || saved.p) || Date.now() - lastAutoLogin < AUTO_LOGIN_GAP) {
+    (saved ? pass : user).focus();
+    return;
+  }
+  // Saved account: sign in without asking. The form stays visible, disabled, meanwhile.
+  lastAutoLogin = Date.now();
+  form.inert = true;
+  setBusy(submit, true, t('login.auto'));
+  const attempt = saved.t
+    ? api('/api/login/remember', { token: saved.t })
+    : api('/api/login', { username: saved.u, password: saved.p, remember: true });
+  attempt.then((r) => {
+    saveLogin(r.user.username, r.remember);
+    return signedIn(r);
+  }, (err) => {
+    form.inert = false;
+    setBusy(submit, false);
+    // A rejected token or old saved password is useless; a network error or lockout is not.
+    if (err.status === 401) saveLogin(saved.u);
+    showError(err.status === 401 ? 'remember_expired' : err.code);
+    pass.focus();
+  });
 }
 
 function setupView() {
@@ -404,6 +459,7 @@ function accountSheet() {
           icon: 'logout',
           onclick: async () => {
             await api('/api/logout', {}).catch(() => {});
+            forgetLoginToken();
             state.me = null;
             d.close();
             location.hash = '#/';
@@ -426,8 +482,7 @@ function passwordDialog() {
       setBusy(save, true, t('common.saving'));
       try {
         await api('/api/me/password', { old: old.value, new: nw.value });
-        const saved = savedLogin();
-        if (saved && saved.u === state.me.username) saveLogin(saved.u, nw.value);
+        refreshRemember(true);
         d.close();
         toast(t('account.password_changed'));
       } catch (err) {
@@ -479,6 +534,7 @@ function devicesDialog() {
       setBusy(others, true, t('devices.signing_out'));
       try {
         await api('/api/me/sessions/others', {});
+        refreshRemember(true);
         setBusy(others, false);
         toast(t('devices.others_done'));
         load();
@@ -806,6 +862,7 @@ async function boot() {
   const preferred = (info.user && info.user.lang) || localStorage.getItem('lang') || info.lang || 'en';
   await loadLang(['en', 'vi'].includes(preferred) ? preferred : 'en');
   route();
+  refreshRemember();
 }
 
 window.addEventListener('hashchange', () => route());

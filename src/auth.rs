@@ -5,6 +5,11 @@
 //! key from the config file, so a restart does not sign anyone out. `ver` is the user's
 //! `session_ver`: bumping it (password change, "sign out everywhere") invalidates old cookies.
 //! The server only keeps, in RAM, which cookies it has seen (device count) and signed-out ones.
+//!
+//! "Remember account": the browser keeps a remember token `r.rand.uid.ver.issued.sig` in localStorage
+//! (never the password). It is signed the same way, lives `REMEMBER_SECS` and is exchanged for a
+//! cookie and a new remember token on `/api/login/remember`. Signing out the cookie it was issued
+//! with also signs it out; a bumped `session_ver` invalidates it like a cookie.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
@@ -25,6 +30,8 @@ const SESSION_IDLE: Duration = Duration::from_secs(7 * 24 * 3600);
 /// Cookie lifetime after it was issued; the app renews it daily (see `needs_renew`).
 pub const SESSION_SECS: u64 = 7 * 24 * 3600;
 const RENEW_AFTER: u64 = 24 * 3600;
+/// Remember-token lifetime; the app swaps it for a new one at most daily while in use.
+pub const REMEMBER_SECS: u64 = 90 * 24 * 3600;
 const LOG_LINES: usize = 200;
 
 fn argon(m: u32, t: u32) -> Option<Argon2<'static>> {
@@ -122,6 +129,8 @@ pub struct Auth {
     seen: Mutex<HashMap<String, Seen>>,
     /// Signed-out cookies until they would expire anyway (unix time).
     revoked: Mutex<HashMap<String, u64>>,
+    /// Cookie → the remember token issued with it, so signing out a device signs out both.
+    links: Mutex<HashMap<String, String>>,
     fails: Mutex<HashMap<IpAddr, Fails>>,
     log: Mutex<VecDeque<LoginEvent>>,
     /// Only one Argon2 computation at a time (8 MB each) to bound RAM on routers.
@@ -134,6 +143,7 @@ impl Auth {
             key: hmac::Key::new(hmac::HMAC_SHA256, key),
             seen: Mutex::default(),
             revoked: Mutex::default(),
+            links: Mutex::default(),
             fails: Mutex::default(),
             log: Mutex::default(),
             hash_gate: tokio::sync::Semaphore::new(1),
@@ -144,31 +154,75 @@ impl Auth {
         hex(&hmac::sign(&self.key, body.as_bytes()).as_ref()[..16])
     }
 
-    pub fn create_session(&self, user_id: u32, ver: u32) -> String {
-        let body = format!("{user_id:x}.{ver:x}.{:x}", unix_now());
+    fn signed(&self, body: String) -> String {
         let sig = self.sign(&body);
         format!("{body}.{sig}")
     }
 
+    pub fn create_session(&self, user_id: u32, ver: u32) -> String {
+        self.signed(format!("{user_id:x}.{ver:x}.{:x}", unix_now()))
+    }
+
+    pub fn create_remember(&self, user_id: u32, ver: u32) -> String {
+        // The random part keeps two tokens from the same second apart (one may be signed out).
+        self.signed(format!("r.{}.{user_id:x}.{ver:x}.{:x}", crate::util::random_hex(4), unix_now()))
+    }
+
     /// Checks signature, age and sign-out; the caller compares `ver` with the user's.
     pub fn session_user(&self, token: &str) -> Option<Token> {
+        self.check(token, "", SESSION_SECS)
+    }
+
+    /// Same for a remember token.
+    pub fn remember_user(&self, token: &str) -> Option<Token> {
+        self.check(token, "r.", REMEMBER_SECS)
+    }
+
+    fn check(&self, token: &str, prefix: &str, max_age: u64) -> Option<Token> {
         let (body, sig) = token.rsplit_once('.')?;
         let want = self.sign(body);
         // constant-time compare
         if sig.len() != want.len() || sig.bytes().zip(want.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) != 0 {
             return None;
         }
-        let mut it = body.split('.');
+        let mut it = body.strip_prefix(prefix)?.split('.');
+        if !prefix.is_empty() {
+            it.next()?; // random part
+        }
         let mut num = || u64::from_str_radix(it.next()?, 16).ok();
         let (user_id, ver, issued) = (u32::try_from(num()?).ok()?, u32::try_from(num()?).ok()?, num()?);
+        if it.next().is_some() {
+            return None;
+        }
         let now = unix_now();
-        if now.saturating_sub(issued) > SESSION_SECS || issued > now + 300 {
+        if now.saturating_sub(issued) > max_age || issued > now + 300 {
             return None;
         }
         if self.revoked.lock().unwrap_or_else(|e| e.into_inner()).contains_key(token) {
             return None;
         }
         Some(Token { user_id, ver, issued })
+    }
+
+    /// Keep `token` signed out until it would expire anyway.
+    fn revoke(&self, token: &str, max_age: u64) {
+        let issued = issued_of(token).unwrap_or(0);
+        self.revoked.lock().unwrap_or_else(|e| e.into_inner()).insert(token.to_string(), issued + max_age);
+    }
+
+    /// Sign out a remember token (replaced by a new one, or its device signed out).
+    pub fn drop_remember(&self, token: &str) {
+        if self.remember_user(token).is_some() {
+            self.revoke(token, REMEMBER_SECS);
+        }
+    }
+
+    /// The remember token now belongs to this cookie (replacing any earlier one, which is signed out).
+    pub fn link_remember(&self, cookie: &str, remember: &str) {
+        let old = self.links.lock().unwrap_or_else(|e| e.into_inner()).insert(cookie.to_string(), remember.to_string());
+        if let Some(old) = old.filter(|o| o != remember) {
+            self.drop_remember(&old);
+        }
     }
 
     /// Remember that a valid cookie was just used, from where and by which browser.
@@ -211,11 +265,26 @@ impl Auth {
         s.iter().find(|(_, v)| v.user_id == user_id && v.id == id).map(|(k, _)| k.clone())
     }
 
-    /// Sign out one cookie (logout, or replaced by a renewed one).
+    /// Sign out one cookie (logout, or this device signed out from another), and the remember
+    /// token issued with it.
     pub fn drop_session(&self, token: &str) {
         self.seen.lock().unwrap_or_else(|e| e.into_inner()).remove(token);
-        let issued = token.split('.').nth(2).and_then(|v| u64::from_str_radix(v, 16).ok()).unwrap_or(0);
-        self.revoked.lock().unwrap_or_else(|e| e.into_inner()).insert(token.to_string(), issued + SESSION_SECS);
+        self.revoke(token, SESSION_SECS);
+        let linked = self.links.lock().unwrap_or_else(|e| e.into_inner()).remove(token);
+        if let Some(r) = linked {
+            self.drop_remember(&r);
+        }
+    }
+
+    /// The cookie was replaced by a renewed one: the old one is signed out, its remember token
+    /// now belongs to the new one.
+    pub fn renew_session(&self, old: &str, new: &str) {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).remove(old);
+        self.revoke(old, SESSION_SECS);
+        let mut l = self.links.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(r) = l.remove(old) {
+            l.insert(new.to_string(), r);
+        }
     }
 
     /// Forget the user's devices; their cookies are already invalid through a bumped `session_ver`.
@@ -278,12 +347,23 @@ impl Auth {
         self.seen.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, s| s.last_seen.elapsed() <= SESSION_IDLE);
         let t = unix_now();
         self.revoked.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, exp| *exp > t);
+        self.links
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|c, _| issued_of(c).is_some_and(|i| t.saturating_sub(i) <= SESSION_SECS));
         let now = Instant::now();
         self.fails
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|_, f| f.locked_until.map_or(now.duration_since(f.last) <= LOCK_FOR, |t| t > now));
     }
+}
+
+/// Issue time (unix) of a cookie or remember token: the field before the signature.
+fn issued_of(token: &str) -> Option<u64> {
+    let mut it = token.rsplit('.');
+    it.next()?;
+    u64::from_str_radix(it.next()?, 16).ok()
 }
 
 #[cfg(test)]
@@ -317,6 +397,37 @@ mod tests {
         a.drop_session(&t);
         assert!(a.session_user(&t).is_none());
         assert_eq!(a.session_count(7), 0);
+    }
+
+    #[test]
+    fn remember_token() {
+        let a = Auth::new(b"key");
+        let r = a.create_remember(7, 3);
+        assert!(r.starts_with("r."));
+        let s = a.remember_user(&r).unwrap();
+        assert_eq!((s.user_id, s.ver), (7, 3));
+        // Not interchangeable with a cookie, and not forgeable.
+        assert!(a.session_user(&r).is_none());
+        assert!(a.remember_user(&a.create_session(7, 3)).is_none());
+        assert!(Auth::new(b"other").remember_user(&r).is_none());
+        assert!(a.remember_user(&r.replacen(".7.3.", ".8.3.", 1)).is_none());
+        assert_ne!(r, a.create_remember(7, 3));
+
+        // Renewing the cookie keeps the link; signing the device out drops the remember token.
+        let c1 = a.create_session(7, 3);
+        a.link_remember(&c1, &r);
+        let c2 = a.create_session(7, 4);
+        a.renew_session(&c1, &c2);
+        assert!(a.remember_user(&r).is_some());
+        a.drop_session(&c2);
+        assert!(a.remember_user(&r).is_none());
+
+        // A new remember token for the same cookie signs out the previous one.
+        let c3 = a.create_session(7, 3);
+        let (r1, r2) = (a.create_remember(7, 3), a.create_remember(7, 4));
+        a.link_remember(&c3, &r1);
+        a.link_remember(&c3, &r2);
+        assert!(a.remember_user(&r1).is_none());
     }
 
     #[test]

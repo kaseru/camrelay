@@ -1,6 +1,6 @@
 // Admin pages: NVRs, cameras, users, status.
 import {
-  $, h, t, icon, api, header, button, field, dialog, confirmDialog, toast, badge, nvrBadge, errText, setBusy, state,
+  $, h, t, icon, api, header, button, field, dialog, confirmDialog, toast, badge, nvrBadge, errText, setBusy, state, refreshRemember,
 } from './app.js';
 
 let data = null;
@@ -327,6 +327,7 @@ function cameraDialog(c, rerender) {
           id: c.id, nvr_id: parseInt(nvr.value, 10), channel: parseInt(channel.value, 10) || 0,
           subtype: parseInt(stream.value, 10), name: name.value.trim(),
         });
+        if (u.id === state.me.id && pass.value) refreshRemember(true);
         d.close();
         toast(t('common.saved'));
         rerender();
@@ -460,7 +461,10 @@ function userDialog(u, rerender) {
         try {
           await api(`/api/admin/users/${u.id}/kick`, {});
           toast(t('user.kicked'));
-          if (u.id === state.me.id) location.reload();
+          if (u.id === state.me.id) {
+            await refreshRemember(true);
+            location.reload();
+          }
           else { d.close(); rerender(); }
         } catch (err) {
           toast(errText(err.code), 'error');
@@ -555,7 +559,7 @@ function renderStatus(body, rerender) {
       h('thead', h('tr', h('th', t('log.time')), h('th', t('log.user')), h('th', t('log.ip')), h('th', t('log.result')))),
       h('tbody', data.log.map((l) => h('tr',
         h('td.num', fmtTime(l.at)), h('td', l.user), h('td.mono', l.ip),
-        h('td', badge(t(`log.${l.result}`), l.result === 'ok' ? 'success' : l.result === 'locked' ? 'danger' : 'warning')))))))
+        h('td', badge(t(`log.${l.result}`), l.result === 'ok' || l.result === 'auto' ? 'success' : l.result === 'locked' ? 'danger' : 'warning')))))))
     : h('p.muted', t('log.empty'));
 
   body.replaceChildren(h('div.stack-lg',
