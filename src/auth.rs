@@ -31,7 +31,7 @@ const SESSION_IDLE: Duration = Duration::from_secs(7 * 24 * 3600);
 pub const SESSION_SECS: u64 = 7 * 24 * 3600;
 const RENEW_AFTER: u64 = 24 * 3600;
 /// Remember-token lifetime; the app swaps it for a new one at most daily while in use.
-pub const REMEMBER_SECS: u64 = 90 * 24 * 3600;
+pub const REMEMBER_SECS: u64 = 365 * 24 * 3600;
 const LOG_LINES: usize = 200;
 
 fn argon(m: u32, t: u32) -> Option<Argon2<'static>> {
