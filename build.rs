@@ -3,7 +3,15 @@
 //! the GCM code on the development machine (with csrc/gcm_ctr.c, camrelay's counter mode); it is
 //! only linked where it is used.
 
+use std::io::Write;
+
+/// Web files served gzip-compressed (src/web.rs). Compressed here, once, so the router never spends
+/// CPU on it: ~125 KB of scripts, styles and texts become ~35 KB, less to send and less for the
+/// tunnel to encrypt on every first load.
+const GZIPPED: &[&str] = &["app.js", "player.js", "install.js", "admin.js", "app.css", "i18n/en.json", "i18n/vi.json"];
+
 fn main() {
+    web_gzip();
     println!("cargo:rerun-if-changed=vendor/openssl");
     println!("cargo:rerun-if-changed=csrc");
     let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
@@ -29,5 +37,19 @@ fn main() {
             .define("AES_set_encrypt_key", "camrelay_AES_set_encrypt_key")
             .define("AES_set_decrypt_key", "camrelay_AES_set_decrypt_key");
         aes.compile("camrelay_aes_mips");
+    }
+}
+
+fn web_gzip() {
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("web");
+    for name in GZIPPED {
+        let src = format!("web/{name}");
+        println!("cargo:rerun-if-changed={src}");
+        let data = std::fs::read(&src).unwrap_or_else(|e| panic!("read {src}: {e}"));
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        gz.write_all(&data).unwrap();
+        let dst = out.join(format!("{name}.gz"));
+        std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        std::fs::write(dst, gz.finish().unwrap()).unwrap();
     }
 }

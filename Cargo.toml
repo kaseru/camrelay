@@ -1,6 +1,6 @@
 [package]
 name = "camrelay"
-version = "0.2.20"
+version = "0.2.21"
 edition = "2024"
 description = "Ultra-light relay from Dahua NVRs to phone browsers"
 license = "MIT"
@@ -26,9 +26,13 @@ webpki-roots = "1"
 [dev-dependencies]
 # Stands in for OpenSSL's MIPS AES in the unit tests of src/softaes.rs on the development machine.
 aes = "0.8"
+# Unzips the build-time gzip copies in the tests of src/web.rs.
+flate2 = "1"
 
 [build-dependencies]
 cc = "1"
+# Compresses the web files at build time (build.rs); not part of the binary.
+flate2 = "1"
 
 [features]
 # Development only: CAMRELAY_QUICK_TUNNEL=1 opens a temporary trycloudflare.com tunnel (no account),

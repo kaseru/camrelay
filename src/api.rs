@@ -33,7 +33,7 @@ fn ok(v: Value) -> Reply {
 pub async fn route(app: &Arc<App>, req: &Request) -> Reply {
     let path = req.path.as_str();
     if req.method == "GET"
-        && let Some(r) = web::asset(path)
+        && let Some(r) = web::asset(path, web::accepts_gzip(req.header("accept-encoding")))
     {
         return http(r);
     }
